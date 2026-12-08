@@ -491,6 +491,30 @@ export const CASES = [
     },
   },
 
+  {
+    id: "G8-travel-no", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      // 2 days with a full travel day (D13): Ana can come on 3–4 March but cannot travel on the 2nd,
+      // so the best window is a No for her, and its detail says it is because of travel
+      const { id } = await call(base, "POST", "/api/polls", {
+        title: "Weekend at the lake", description: "", kind: "days", length: 2, precision: "day", start: "2027-03-01", end: "2027-03-07", weekdays: "1111111", travel: "full",
+      });
+      const add = async (name, fills) => {
+        const { id: pid } = await call(base, "POST", `/api/polls/${id}/people`, { name });
+        for (const [status, slots] of fills) await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status, slots });
+      };
+      await add("Ana", [[4, ["2027-03-01", "2027-03-02", "2027-03-05", "2027-03-06", "2027-03-07"]], [1, ["2027-03-03", "2027-03-04"]]]);
+      await add("Bo", [[1, ["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-04", "2027-03-05", "2027-03-06", "2027-03-07"]]]);
+      await add("Cy", [[2, ["2027-03-01", "2027-03-06", "2027-03-07"]], [1, ["2027-03-02", "2027-03-03", "2027-03-04", "2027-03-05"]]]);
+      await open(p, base, `/p/${id}`);
+      const first = await p.evaluate("document.querySelector('.win.first .when').textContent");
+      await click(p, ".win.first");
+      await must(p, `document.querySelector('.sheet h3')?.textContent === ${JSON.stringify(first)}`, "the window detail did not open");
+      // only 3–4 March has a travel No: the first window is that one
+      await must(p, "[...document.querySelectorAll('.sheet p.muted')].some((e) => e.textContent === 'Travel day is a No for Ana')", "the travel No is not named");
+    },
+  },
+
   // ---------- parts of the day (BRIEF D5) ----------
   {
     id: "D1-parts", path: "/", dark: true, mask: [".expiry", "#toast"],
