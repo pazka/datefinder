@@ -101,11 +101,22 @@ jobs:
           # nothing but JSON lines on stdout (logging standard)
           docker logs smoke 2>/dev/null | node -e 'let n=0; require("readline").createInterface({input:process.stdin}).on("line",l=>{JSON.parse(l);n++}).on("close",()=>console.log(n+" JSON log lines"))'
           docker logs smoke | tail -n 5
-          # the data survives a restart (state only in the volume)
+          # the data survives a restart (state only in the volume): a poll and an answer made before it
+          body='{"title":"Restart check","kind":"day","precision":"day","start":"2027-03-01","end":"2027-03-07","weekdays":"1111111","travel":"none"}'
+          id=$(curl -fsS -H 'Content-Type: application/json' -d "$body" http://127.0.0.1:8000/api/polls | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
+          pid=$(curl -fsS -H 'Content-Type: application/json' -d '{"name":"Ana"}' "http://127.0.0.1:8000/api/polls/$id/people" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
+          curl -fsS -H 'Content-Type: application/json' -d '{"status":1,"slots":["2027-03-02"]}' "http://127.0.0.1:8000/api/polls/$id/people/$pid/paint" >/dev/null
           docker restart smoke
           for i in $(seq 1 30); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && break; sleep 2
           done
+          test "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy
+          curl -fsS "http://127.0.0.1:8000/api/polls/$id" | node -e '
+            const v = JSON.parse(require("fs").readFileSync(0));
+            if (v.settings.title !== "Restart check" || v.people[0]?.name !== "Ana" || v.people[0].answers !== "0100000") {
+              console.error("::error::the data did not survive the restart: " + JSON.stringify(v)); process.exit(1);
+            }
+            console.log("poll, person and answer kept across the restart");'
           docker exec smoke /nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000
           docker rm -f smoke
           docker volume rm datefinder-smoke

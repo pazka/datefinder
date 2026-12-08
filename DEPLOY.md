@@ -70,6 +70,7 @@ Every variable has a working default; nobody needs to set any. Owner-tunable lim
 | `APP_MAX_DB_MB` | `200` | owner: no creation once the database file reaches this size |
 | `APP_WRITES_PER_MIN` / `APP_READS_PER_MIN` | `60` / `240` | per address, token bucket (429, logged `rate_limited`) |
 | `APP_SSE_PER_IP` / `APP_SSE_PER_POLL` / `APP_SSE_TOTAL` | `4` / `100` / `500` | live-update connections; past them the page polls every 30 s |
+| `APP_PURGE_EVERY_S` | `3600` | how often the 60-day cleanup runs (it also runs at start) |
 | `APP_PORT`, `APP_HOST`, `APP_DATA_DIR` | `8000`, `0.0.0.0`, `/data` | set by the image; do not change |
 
 ## 3. Capability checks (what "works" means — not just a 200)
@@ -81,8 +82,8 @@ behind or using anyone's quota. From outside (box `scripts/smoke.sh`), the same 
 | `GET /healthz` | 200 JSON `status:"ok"`, `db:"ok"`, `index:true`, `polls_full:false`, `db_full:false` |
 | `GET /` | 200 HTML with `<div id="app">`, a `Content-Security-Policy` without `unsafe-inline`, `X-Robots-Tag: noindex` |
 | `GET /js/app.js`, `/js/model.js`, `/css/app.css` | 200, JavaScript / CSS content types |
-| `POST /api/polls` with `{"title":""}` (JSON) | 400 `{"error":"title_required"}` (API, body parsing and validation alive; nothing created) |
-| `GET /api/polls/AAAAAAAAAAAAAAAAAAAAAA` | 404 `{"error":"not_found"}` (database read) |
+| `POST /api/polls` (JSON) with `{"kind":"day","title":""}` (the body `server/smoke.js` sends) | 400 `{"error":"title_required","field":"title"}` (API, body parsing and validation alive; nothing created). A body without `kind` answers `bad_kind` first. |
+| `GET /api/polls/AAAAAAAAAAAAAAAAAAAAAA` | 404 `{"error":"poll_not_found"}` (database read) |
 | `GET /p/AAAAAAAAAAAAAAAAAAAAAA` | 200 HTML (the page says the poll does not exist) |
 | `GET /.env` | 404 |
 | `DELETE /` | 405 |
@@ -108,3 +109,7 @@ behind or using anyone's quota. From outside (box `scripts/smoke.sh`), the same 
 - Data lives only in the volume (`/data/datefinder.sqlite3`, WAL). Backing up the volume is enough;
   a restore is a stopped container + the volume's files back.
 - Memory: `mem_limit: 256m`; the server is one Node process, the database is SQLite in-process.
+- `APP_MAX_DB_MB` stops **new polls and new people** only: answers and edits on existing polls keep
+  working past it (refusing them would break polls people are filling). Growth past the cap is bounded
+  by the existing polls (60 people, 366 days x 4 parts each, the last 300 changes) and the 60-day cleanup;
+  `/healthz` says `db_full:true`, which the box smoke should watch.

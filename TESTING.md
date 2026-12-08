@@ -28,13 +28,14 @@ The Dockerfile also runs them in its build stage.
   - Bodies are JSON only, at most 16 KB, and bad JSON is refused.
   - People: a name is unique whatever its case, so picking it again means "this is me". There are at most 60 people, rename and remove work, and removing someone keeps their whole line in the change record.
   - Painting: strokes, the period fill, "only blank days", and slots outside the poll are refused.
-  - Settings: anyone can edit them. Days leaving the range are hidden, not deleted. Parts to whole day keeps the worst part, and whole day to parts copies the day.
+  - Settings: anyone can edit them. Days leaving the range are hidden, not deleted. Parts to whole day keeps the worst part, and whole day to parts copies the day; back and forth, answers painted since always win over those kept from an earlier conversion.
   - Every saved change moves the version and the expiry date. A poll without a change for 60 days is deleted with everything in it.
   - Global caps: past the live-poll cap or the database size, creation gets 503.
   - Rate limits per address and per minute (reads and writes).
-  - Live updates (Server-Sent Events): a page hears every change of its poll and only of its poll. The limits per address, per poll and in total are enforced.
+  - Past the database size, nobody new can be added to a poll (an existing name still answers).
+  - Live updates (Server-Sent Events): a page hears every change of its poll and only of its poll. The limits per address, per poll and in total are each enforced (429, logged).
   - Pages: the CSP has no inline code, the robots header is noindex, unknown files get 404, unknown methods get 405.
-- `log.test.js`: the JSON log lines (startup with the config names, shutdown, errors, purge). No poll id, name, address or query string ever reaches a log. A data directory that cannot be written gives one error line and exit 1.
+- `log.test.js`: the JSON log lines (startup with the config names, shutdown, errors, purge at start and again on its timer). No poll id, name, address or query string ever reaches a log. A data directory that cannot be written gives one error line and exit 1.
 
 ## Container smoke (`server/smoke.js`)
 `hosh-deploy` runs this argv after every deploy (`POST_DEPLOY`), and CI runs it in the hardened container:
@@ -44,7 +45,7 @@ The Dockerfile also runs them in its build stage.
 - 404 for an unknown poll and its events, no dotfile, 405 for a write on a page;
 - a database write that is rolled back.
 
-CI also restarts the container on the same volume and checks that a poll created before is still there.
+CI also creates a poll, a person and an answer, restarts the container on the same volume and fails unless all three are still there.
 
 ## Visual use cases
 Harness: `visual/`.
@@ -54,7 +55,7 @@ Harness: `visual/`.
 
 Every case runs in a fresh browser profile at **1400, 1024 and 390 px**. Desktops use the mouse; the 390 px phone uses **real touch events**. Each case checks what it did, read back from the server, before the shot is taken. The expiry line and the quota line are masked because they depend on the real date.
 
-Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made them. A wanted visual change is announced in the PR, which updates the baselines (`bash visual/run.sh <image> --update`, or from the CI log with `node visual/from-log.mjs`).
+Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made them. Locally, `VISUAL_ONLY=P4,G7` runs only some cases. A wanted visual change is announced in the PR, which updates the baselines (`bash visual/run.sh <image> --update`, or from the CI log with `node visual/from-log.mjs`).
 
 | Id | Use case | How it is reached | Also checked |
 |---|---|---|---|
@@ -69,7 +70,7 @@ Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made
 | P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people | the 6 names offered |
 | P2-new-person | a new person | type a name, add | fills at once; same name in another case = same person |
 | P3-me | my own calendar (light and dark) | open with an identity | 84 days, brush on Available |
-| P4-paint | filling by hand | tap with Maybe; horizontal drag with Available; tap a start + long-press an end with No; tap with the eraser | each change read back from the server; the period is drawn |
+| P4-paint | filling by hand | tap with Maybe; horizontal drag with Available (its save's answer held 300 ms, so the live update of our own save comes first, as on a slow phone); tap a start + long-press an end with No; tap with the eraser | each change read back from the server; the page is not rebuilt again by its own save (a tap right after would lose its button); the period is drawn |
 | P5-fill-sheet | the fill sheet | If needed brush, Fill | the sheet names the brush |
 | P6-quick-fill-undo | quick fills and undo | Fill all weekends (Available), Fill blank days (No), Undo | weekends filled; filled days kept; undo takes the blank fill back on the server and on screen |
 | G1-everyone | the group's calendar (light and dark) | Everyone tab | best windows marked, 5 in the recap |
