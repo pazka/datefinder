@@ -15,12 +15,18 @@ are most likely to work. Filling the calendar must be fast on a phone.
 | D2 | Stack | Node 26 with built-in `node:sqlite`; plain HTML/CSS/JS in the browser; **no third-party dependency**. |
 | D3 | Statuses | 🟢 Available · 🟡 Maybe · 🟠 If needed (not ideal, but I can make the effort if it is the only date) · 🔴 No. A day nobody touched is **not filled in** (grey hatching), never "No". |
 | D4 | Range | Creator picks a start and end date (default next 3 months, max 12) and can limit to some weekdays. The months scroll like the reference leave-request calendar. |
-| D5 | Precision | Set by the creator per poll: whole day, or parts of the day (morning, afternoon, evening, night). Details: open question. |
-| D6 | Event kinds | The creator meets people for a moment, a day, a weekend or a multi-day event; the length matters for the recap. A **creator guide** helps set up the poll from the kind of event. Travel time per person must be part of the planning (open question). |
-| D7 | Identity | No accounts, no tokens for participants. A participant picks or types their own name. **Anyone can overwrite anyone's answers.** Call to action: "Fill availabilities". |
+| D5 | Precision | Set by the creator per poll: whole day, day / evening, or morning / afternoon / evening / night; parts that do not matter can be unticked. **Every view must stay readable with up to 50 people** (owner, round 2). |
+| D6 | Event kinds | Creator guide "What are you organizing?": **a moment**, **a day**, **a weekend**, **several days** (N is a minimum: the event can last longer if people are free longer). Sets the defaults, all editable. |
+| D6b | Travel | Creator question "Should we plan for travel time?": yes, half a day / yes, the whole day / no, too short to count. That default applies to everybody; each person can change their own. |
+| D7 | Identity | No accounts, no tokens, no admin link. **The poll URL is the only gate**: anyone with it can fill or overwrite anyone's answers and edit the poll's title, description and settings. A participant picks or types their own name. Call to action: "Fill availabilities". |
+| D7b | History | Last changes per poll with "restore", in a **dedicated view**, kept out of the main screens. |
+| D7c | Live | Updates are pushed by the server (**Server-Sent Events, no WebSocket**). |
 | D8 | Visibility | Poll reachable only by its unguessable link; `noindex`; no directory. Data stored on the server. |
 | D9 | Abuse | At most **5 polls created per IP over a rolling 2 months** (one constant, used everywhere). Strong limits against spam and overload (body size, caps, rate limits): details open. |
-| D10 | Cleanup | A poll is deleted after **60 days without a saved change** (answer or edit). A warning shows on the poll **14 days before** deletion. **Any user can export** the poll's data to Excel. |
+| D10 | Cleanup | A poll is deleted after **60 days without a saved change** (answer or edit). A warning shows on the poll **14 days before** deletion. |
+| D10b | Export | Real `.xlsx` (people x days, coloured cells, second sheet with ranked windows) built in the browser with our own code, plus "copy as text" of the top dates. Any user. |
+| D10c | Limits | Body <= 16 KB; title <= 100, description <= 2000, name <= 40 characters; <= 60 people per poll; plain text only, links not clickable (copy button); <= 60 saves/min per IP; global caps 5000 live polls and 200 MB database (creation stops, `/healthz` flag); daily purge; logs hold a salted IP hash only. |
+| D10d | Closing | The poll can pin the chosen date and be locked; both undoable; pinning counts as activity. |
 | D11 | Filling | **Brush** model: thumb bar with 4 statuses + eraser; tap or drag to paint; tap start + long-press end paints a period; quick fills (all weekends, all weekdays, all remaining blanks); each stroke saves; undo one stroke. |
 | D12 | Seeing | Two modes on one calendar: **Me** and **Everyone** (per-day status shares, best windows highlighted, tap a day for names per status). A recap strip lists the top 3-5 windows; tapping one jumps to it. |
 | D13 | Ranking | Per window: fewest **No**, then score Available 1 / Maybe 0.6 / If needed 0.3, then fewest blanks. A window counts as its worst day per person. A "No" pushes a window down but never hides it; the No count shows in red. |
@@ -28,6 +34,9 @@ are most likely to work. Filling the calendar must be fast on a phone.
 | D15 | Look | Colourful but efficient: flat saturated colour, no outlined rounded cards, no shadows, filled circles for days, hatching for blanks, large touch targets. **Dark mode follows the system setting.** |
 | D16 | Language | English and French, switchable in the app, translations in the app. |
 | D17 | Holidays | Not shown. |
+| D18 | Name | Shown name: **datefinder**. |
+| D19 | Dates | Plain calendar dates (`2027-03-12`), parts of the day are labels. A **time zone mode** for groups across time zones is a later feature. |
+| D20 | Process | No prototype: real build, then iterate with the owner. |
 
 ## Open questions
 See the interview log in the session; answers are copied here as they come.
