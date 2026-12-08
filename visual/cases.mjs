@@ -134,6 +134,22 @@ async function press(p, selector, ms) {
   await sleep(150);
 }
 
+/** Presses on an element and keeps it down; returns the release. */
+async function hold(p, selector) {
+  const [x, y] = await centre(p, selector);
+  const phone = await isPhone(p);
+  if (phone) await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  else {
+    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+  }
+  return async () => {
+    if (phone) await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    else await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+    await sleep(150);
+  };
+}
+
 /** Drags from one day to another along a week row (horizontal: on a phone it paints, not scrolls). */
 async function drag(p, from, to) {
   const [x0, y0] = await centre(p, from);
@@ -336,12 +352,27 @@ export const CASES = [
       const off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}), 300));
       await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
       await drag(p, day("2027-01-18"), day("2027-01-21"));
-      const renders = await p.evaluate("document.documentElement.dataset.renders");
+      const rendered = () => p.evaluate("Number(document.documentElement.dataset.renders)");
+      const renders = await rendered();
+      assert(renders > 0, "the page does not count its renders (data-renders)");
       await serverHas(base, id, "Farid", { "2027-01-18": 1, "2027-01-19": 1, "2027-01-20": 1, "2027-01-21": 1 }, "a drag did not paint the week");
       await sleep(1000);
+      assert(renders === await rendered(), "the page was rebuilt after its own save");
+      // ... but a change by someone else heard during our save is loaded once the save is answered
+      const everyone = (n) => `document.querySelector('[data-tab="all"]').textContent.includes('· ${n}')`;
+      await press(p, day("2027-01-25"), 60);
+      await call(base, "POST", `/api/polls/${id}/people`, { name: "Zed" });
+      await must(p, everyone(7), "a person added during our save never showed up", 5000);
       await p.send("Fetch.disable");
       off();
-      assert(renders === await p.evaluate("document.documentElement.dataset.renders"), "the page was rebuilt after its own save");
+      // nothing is rebuilt while a finger is down (the tap would lose its button); the change shows on release
+      const release = await hold(p, '.brush[data-status="2"]');
+      const before = await rendered();
+      await call(base, "POST", `/api/polls/${id}/people`, { name: "Yann" });
+      await sleep(1000);
+      assert(before === await rendered() && await p.evaluate(everyone(7)), "the page was rebuilt under a finger");
+      await release();
+      await must(p, `document.querySelector('.brush.on')?.dataset.status === '2' && ${everyone(8)}`, "the held tap was lost, or the change never showed after it");
       // tap a start, long-press an end: the whole period (D11)
       await click(p, '.brush[data-status="4"]');
       await press(p, day("2027-02-01"), 60);

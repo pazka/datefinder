@@ -191,6 +191,34 @@ test("settings: anyone edits; days leaving the range are hidden, not deleted; pr
   assert.equal(s.store.changes(id).filter((c) => c.kind === "settings").length, 8);
 });
 
+test("precision changes keep what they overwrite or remove in the change record (Q39); parts to parts converts nothing", async () => {
+  const id = await newPoll({ kind: "day", precision: "day", parts: "", start: "2027-03-01", end: "2027-03-03" });
+  const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Cy" })).json.id;
+  const answers = async () => (await s.call("GET", `/api/polls/${id}`)).json.people[0].answers;
+  const lastReplaced = () => s.store.changes(id).find((c) => c.kind === "settings").data.replaced;
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, fill: {} });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "half", parts: "de" });
+  assert.equal(await answers(), "111111");
+  assert.equal(lastReplaced(), undefined, "filling empty parts replaces nothing");
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 4, slots: ["2027-03-02:e"] });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "day" });
+  assert.equal(await answers(), "141");
+  assert.deepEqual(lastReplaced(), [{ person: pid, before: { "2027-03-02": 1 } }]);
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "half", parts: "de" });
+  assert.equal(await answers(), "114411");
+  assert.deepEqual(lastReplaced(), [{ person: pid, before: { "2027-03-02:d": 1 } }]);
+  // a removed cell is recorded too: the day is blanked while in parts, then whole days again
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 0, slots: ["2027-03-03:d", "2027-03-03:e"] });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "day" });
+  assert.equal(await answers(), "140");
+  assert.deepEqual(lastReplaced(), [{ person: pid, before: { "2027-03-03": 1 } }]);
+  // parts -> other parts: each part keeps its letter, nothing is converted or replaced
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "half", parts: "de" });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "quarter", parts: "maen" });
+  assert.equal(await answers(), "001000400000");
+  assert.equal(lastReplaced(), undefined);
+});
+
 test("every saved change moves the version and the expiry date", async () => {
   let t = Date.UTC(2027, 0, 1);
   const st = new Store(":memory:", { pollsPerIp: 5, livePolls: 100, maxBytes: 1e9 });

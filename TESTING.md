@@ -28,7 +28,7 @@ The Dockerfile also runs them in its build stage.
   - Bodies are JSON only, at most 16 KB, and bad JSON is refused.
   - People: a name is unique whatever its case, so picking it again means "this is me". There are at most 60 people, rename and remove work, and removing someone keeps their whole line in the change record.
   - Painting: strokes, the period fill, "only blank days", and slots outside the poll are refused.
-  - Settings: anyone can edit them. Days leaving the range are hidden, not deleted. Parts to whole day keeps the worst part, and whole day to parts copies the day; back and forth, answers painted since always win over those kept from an earlier conversion.
+  - Settings: anyone can edit them. Days leaving the range are hidden, not deleted. Parts to whole day keeps the worst part, and whole day to parts copies the day; back and forth, answers painted since always win over those kept from an earlier conversion. Every answer a conversion overwrites or removes is kept in the settings change (`replaced`, Q39); changing which parts a parts poll has converts nothing.
   - Every saved change moves the version and the expiry date. A poll without a change for 60 days is deleted with everything in it.
   - Global caps: past the live-poll cap or the database size, creation gets 503.
   - Rate limits per address and per minute (reads and writes).
@@ -70,7 +70,7 @@ Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made
 | P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people | the 6 names offered |
 | P2-new-person | a new person | type a name, add | fills at once; same name in another case = same person |
 | P3-me | my own calendar (light and dark) | open with an identity | 84 days, brush on Available |
-| P4-paint | filling by hand | tap with Maybe; horizontal drag with Available (its save's answer held 300 ms, so the live update of our own save comes first, as on a slow phone); tap a start + long-press an end with No; tap with the eraser | each change read back from the server; the page is not rebuilt again by its own save (a tap right after would lose its button); the period is drawn |
+| P4-paint | filling by hand | tap with Maybe; horizontal drag with Available (its save's answer held 300 ms, then 1 s for a tap while Zed is added through the API; then a brush held down while Yann is added, so the live update of our own save comes first, as on a slow phone); tap a start + long-press an end with No; tap with the eraser | each change read back from the server; the page is not rebuilt again by its own save (a tap right after would lose its button), but a person added by someone else during the save shows up once it is answered; a person added while a finger holds a brush shows only after release, and the held tap still picks the brush; the period is drawn |
 | P5-fill-sheet | the fill sheet | If needed brush, Fill | the sheet names the brush |
 | P6-quick-fill-undo | quick fills and undo | Fill all weekends (Available), Fill blank days (No), Undo | weekends filled; filled days kept; undo takes the blank fill back on the server and on screen |
 | G1-everyone | the group's calendar (light and dark) | Everyone tab | best windows marked, 5 in the recap |

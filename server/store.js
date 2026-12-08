@@ -225,9 +225,9 @@ export class Store {
       const s = normalizeSettings(patch, poll.settings);
       if (!s.ok) throw new StoreError(400, s.error, s.field);
       const before = poll.settings;
-      this.convertParts(pollId, before, s.value, now);
+      const replaced = this.convertParts(pollId, before, s.value, now);
       this.sql.setSettings.run(JSON.stringify(s.value), pollId);
-      this.log(pollId, now, "settings", { before, after: s.value });
+      this.log(pollId, now, "settings", { before, after: s.value, ...(replaced.length ? { replaced } : {}) });
       return { version: this.touch(pollId, now), settings: s.value };
     });
   }
@@ -237,12 +237,14 @@ export class Store {
    * day; whole day → parts copies the day's status into each part. The answers of the precision being
    * left stay stored (hidden), but the precision being entered is always rebuilt from the current
    * answers, so cells kept from an earlier conversion never come back. Changing which parts a parts
-   * poll has converts nothing (a part keeps its letter).
+   * poll has converts nothing (a part keeps its letter). Returns what it overwrote or removed, per
+   * person: [{ person, before: { slot: status } }], kept in the settings change (Q39: nothing lost).
    */
   convertParts(pollId, before, after, now) {
     const toDay = before.precision !== "day" && after.precision === "day";
     const toParts = before.precision === "day" && after.precision !== "day";
-    if (!toDay && !toParts) return;
+    if (!toDay && !toParts) return [];
+    const replaced = [];
     const order = [0, 0, 1, 2, 4]; // badness of blank, yes, maybe, if needed, no (blank parts are skipped)
     for (const p of this.sql.people.all(pollId)) {
       const cells = new Map(this.sql.personCells.all(p.id).map((c) => [c.slot, Number(c.status)]));
@@ -268,11 +270,17 @@ export class Store {
           }
         }
       }
+      const was = {};
       for (const [slot, v] of target) {
+        const old = cells.get(slot) ?? 0;
+        if (old === v) continue;
+        if (old) was[slot] = old;
         if (v) this.sql.setCell.run(p.id, slot, v);
         else this.sql.delCell.run(p.id, slot);
       }
+      if (Object.keys(was).length) replaced.push({ person: Number(p.id), before: was });
     }
+    return replaced;
   }
 
   /** Adds a person, or returns the one who already has this name (any case): picking a name means "this is me". */
