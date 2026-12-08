@@ -7,6 +7,7 @@
 //     OUT=visual/out (shots + diffs + report.json)   CHROME=/path/to/chrome (default google-chrome)
 //     --update: copy the new shots over the baselines (only in a PR that says the change is wanted).
 //     VISUAL_PRINT_NEW=1: also print every failing shot in the log (visual/from-log.mjs takes them back).
+//     VISUAL_ONLY=P4,G7: only the cases whose id starts with one of these (local runs; never in CI).
 //
 // Determinism: data seeded with fixed dates and "today" pinned (cases.mjs), a fresh browser profile per shot, animations off, caret hidden, scrollbars
 // hidden, sRGB, a fixed viewport height, UTC clock and en-US locale, every date shown in a table replaced
@@ -113,7 +114,8 @@ function printShot(name, png) {
   for (let i = 0; i < n; i++) console.log(`VISUAL-PNG ${name} ${i + 1}/${n} ${sum} ${b64.slice(i * 8000, (i + 1) * 8000)}`);
 }
 
-for (const c of CASES) {
+const only = (process.env.VISUAL_ONLY || "").split(",").filter(Boolean);
+for (const c of CASES.filter((x) => !only.length || only.some((o) => x.id.startsWith(o)))) {
   for (const width of WIDTHS) {
     for (const dark of c.dark ? [false, true] : [false]) {
       const name = `${c.id}-${width}${dark ? "-dark" : ""}.png`;
@@ -158,7 +160,7 @@ for (const c of CASES) {
   }
 }
 
-if (!update) {
+if (!update && !only.length) {
   // a baseline nobody shoots any more is a use case that silently left the harness
   const shot = new Set(report.shots.map((s) => s.name));
   for (const f of readdirSync(BASE_DIR).filter((f) => f.endsWith(".png"))) {
@@ -169,7 +171,7 @@ if (!update) {
     console.log(`note: baselines were made with ${prev}, this run uses ${browser.version}`);
     report.baselineChrome = prev;
   }
-} else {
+} else if (update) {
   writeFileSync(join(BASE_DIR, "chrome.txt"), browser.version + "\n");
 }
 

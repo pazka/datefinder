@@ -481,6 +481,7 @@ function pollPage(id) {
   const P = {
     id, data: null, s: null, slots: [], people: [], me: local.get(`me.${id}`), tab: "me", brush: YES,
     precise: false, undo: [], inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
+    heard: 0, pressing: false,
     renaming: false, editing: false, version: 0, notFound: false, editErrors: {},
   };
   let stop = () => {};
@@ -506,14 +507,18 @@ function pollPage(id) {
 
   const mePerson = () => P.people.find((p) => p.id === P.me) || null;
 
+  // The page is rebuilt on a reload: never while a finger or the mouse is down (the tap would lose
+  // its button), during a stroke or while a save is on its way.
+  const busy = () => P.gesture || P.inflight || P.pressing;
+
   async function load(first = false) {
-    if (P.gesture || P.inflight) {
+    if (!first && busy()) {
       P.pending = true;
       return;
     }
     try {
       const view = await api.get(P.id);
-      if (P.gesture || P.inflight) {
+      if (!first && busy()) {
         P.pending = true;
         return;
       }
@@ -531,7 +536,7 @@ function pollPage(id) {
   }
 
   function settle() {
-    if (!P.inflight && !P.gesture && P.pending) {
+    if (!busy() && P.pending) {
       P.pending = false;
       load();
     }
@@ -554,6 +559,11 @@ function pollPage(id) {
       throw e;
     } finally {
       P.inflight--;
+      // a change heard while saving is ours unless it is newer than what the server answered us
+      if (!P.inflight && P.heard) {
+        if (P.heard > P.version) P.pending = true;
+        P.heard = 0;
+      }
       settle();
     }
   }
@@ -1150,6 +1160,8 @@ function pollPage(id) {
     }
     document.documentElement.dataset.state = "ready";
     document.documentElement.dataset.tab = P.tab;
+    // read by the visual harness: our own saves must not rebuild the page again (a tap would be lost)
+    document.documentElement.dataset.renders = String(Number(document.documentElement.dataset.renders || 0) + 1);
     window.scrollTo(0, y);
   }
 
@@ -1157,9 +1169,25 @@ function pollPage(id) {
     if (P.notFound) return;
     stop = watch(P.id, (version) => {
       if (version !== null && version <= P.version) return;
+      // our own save can be announced before its answer arrives: decide when the save is done
+      if (version !== null && P.inflight) {
+        P.heard = Math.max(P.heard, version);
+        return;
+      }
       P.pending = true;
       settle();
     });
+    const press = (down) => () => {
+      P.pressing = down;
+      if (!down) setTimeout(settle, 0);
+    };
+    const listeners = [["pointerdown", press(true)], ["pointerup", press(false)], ["pointercancel", press(false)]];
+    listeners.forEach(([e, f]) => document.addEventListener(e, f, true));
+    const stopWatch = stop;
+    stop = () => {
+      stopWatch();
+      listeners.forEach(([e, f]) => document.removeEventListener(e, f, true));
+    };
     // first visit after creation: the warning shows once
     setTimeout(() => local.set(`fresh.${P.id}`, null), 0);
   });

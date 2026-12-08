@@ -90,7 +90,13 @@ export async function launch({ mouse = false } = {}) {
       await evaluate("document.fonts ? document.fonts.ready.then(() => true) : true");
     };
     const close = () => raw("Target.closeTarget", { targetId });
-    return { send, evaluate, waitFor, goto, close, errors };
+    /** Listens to a protocol event of this tab (e.g. Fetch.requestPaused); returns the way to stop. */
+    const on = (method, fn) => {
+      const l = (d) => { if (d.sessionId === sessionId && d.method === method) fn(d.params); };
+      listeners.add(l);
+      return () => listeners.delete(l);
+    };
+    return { send, evaluate, waitFor, goto, close, errors, on };
   }
 
   function close() {

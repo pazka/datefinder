@@ -331,8 +331,17 @@ export const CASES = [
       await serverHas(base, id, "Farid", { "2027-01-13": 2 }, "a tap did not save Maybe");
       // a horizontal drag paints every day it crosses (Mon 18 → Thu 21)
       await click(p, '.brush[data-status="1"]');
+      // the answer of the save is held 300 ms, so the live update of our own save arrives first (as on a
+      // slow phone): it must not rebuild the page once more, or a tap right after would lose its button
+      const off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}), 300));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
       await drag(p, day("2027-01-18"), day("2027-01-21"));
+      const renders = await p.evaluate("document.documentElement.dataset.renders");
       await serverHas(base, id, "Farid", { "2027-01-18": 1, "2027-01-19": 1, "2027-01-20": 1, "2027-01-21": 1 }, "a drag did not paint the week");
+      await sleep(1000);
+      await p.send("Fetch.disable");
+      off();
+      assert(renders === await p.evaluate("document.documentElement.dataset.renders"), "the page was rebuilt after its own save");
       // tap a start, long-press an end: the whole period (D11)
       await click(p, '.brush[data-status="4"]');
       await press(p, day("2027-02-01"), 60);
