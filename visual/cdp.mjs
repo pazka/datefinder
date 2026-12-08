@@ -96,7 +96,18 @@ export async function launch({ mouse = false } = {}) {
       listeners.add(l);
       return () => listeners.delete(l);
     };
-    return { send, evaluate, waitFor, goto, close, errors, on };
+    /** Answers every alert/confirm/prompt of this tab with `answer(params)` → { accept, promptText }; returns what was asked. */
+    const dialogs = (answer) => {
+      const seen = [];
+      const off = on("Page.javascriptDialogOpening", (d) => {
+        seen.push(d);
+        send("Page.handleJavaScriptDialog", answer(d)).catch(() => {});
+      });
+      return { seen, off };
+    };
+    /** Grants browser permissions (e.g. clipboard) to this tab's visitor, for one origin. */
+    const grant = (permissions, origin) => raw("Browser.grantPermissions", { permissions, origin, browserContextId });
+    return { send, evaluate, waitFor, goto, close, errors, on, dialogs, grant };
   }
 
   function close() {

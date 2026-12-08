@@ -75,10 +75,10 @@ function assert(cond, what) {
 const ready = "document.documentElement.dataset.state === 'ready'";
 
 /** Opens a page of the site with today pinned and, optionally, an identity for a poll. */
-async function open(p, base, path, { me, lang } = {}) {
+async function open(p, base, path, { me, lang, today = TODAY } = {}) {
   await p.goto(`${base}/`);
   await p.evaluate(`(() => {
-    localStorage.setItem("df.today", ${JSON.stringify(JSON.stringify(TODAY))});
+    localStorage.setItem("df.today", ${JSON.stringify(JSON.stringify(today))});
     localStorage.setItem("df.hint.period", "true");
     ${lang ? `localStorage.setItem("df.lang", ${JSON.stringify(JSON.stringify(lang))});` : ""}
     ${me ? `localStorage.setItem("df.me.${me.id}", ${JSON.stringify(JSON.stringify(me.pid))});` : ""}
@@ -118,9 +118,9 @@ async function click(p, selector) {
   await sleep(120);
 }
 
-/** A press on a day of the calendar that lasts `ms` (a long-press when ≥ 450). */
-async function press(p, selector, ms) {
-  const [x, y] = await centre(p, selector);
+/** A press on a day of the calendar that lasts `ms` (a long-press when ≥ 450), at `part` of its height. */
+async function press(p, selector, ms, part = 0.5) {
+  const [x, y] = await centre(p, selector, part);
   if (await isPhone(p)) {
     await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
     await sleep(ms);
@@ -190,6 +190,19 @@ async function serverHas(base, id, name, expected, what) {
   throw new Error(`${what}: server has ${JSON.stringify(seen)}, expected ${JSON.stringify(expected)}`);
 }
 
+/** Gives the first element matching `selector` whose text is `text` an id, and returns `#id`. */
+async function byText(p, selector, text, id) {
+  const ok = await p.evaluate(`(() => {
+    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.textContent.trim() === ${JSON.stringify(text)});
+    if (el) el.id = ${JSON.stringify(id)};
+    return !!el;
+  })()`);
+  if (!ok) throw new Error(`no ${selector} reading "${text}"`);
+  return `#${id}`;
+}
+
+const tabCount = (n) => `document.querySelector('[data-tab="all"]').textContent.includes('· ${n}')`;
+
 /* ---------- cases ---------- */
 
 export const CASES = [
@@ -202,6 +215,31 @@ export const CASES = [
       await click(p, "button.lang");
       await must(p, "document.documentElement.lang === 'fr' && /Créer un sondage/.test(document.body.textContent)", "the switch did not turn the page to French");
       await must(p, "localStorage.getItem('df.lang') === '\"fr\"'", "the language is not remembered");
+    },
+  },
+
+  {
+    id: "H3-my-polls", path: "/",
+    steps: async (p, base) => {
+      // every poll opened on this device is listed on the home page, the last one seen first
+      const { id: trip } = await seedTrip(base);
+      const { id: dinner } = await call(base, "POST", "/api/polls", { title: "Team dinner", description: "", kind: "moment", precision: "quarter", parts: "aen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111111" });
+      await open(p, base, `/p/${trip}`);
+      await p.goto(`${base}/p/${dinner}`);
+      await must(p, "document.querySelector('.poll-title')?.textContent === 'Team dinner'", "the second poll did not open");
+      await p.goto(`${base}/`);
+      const list = "[...document.querySelectorAll('.poll-list a')].map((a) => a.textContent + ' ' + a.getAttribute('href')).join(' | ')";
+      await must(p, `${list} === ${JSON.stringify(`Team dinner /p/${dinner} | Ski trip with the team /p/${trip}`)}`, "the home page does not list both polls, last seen first");
+      // a link opens its poll
+      await click(p, ".poll-list li:nth-child(2) a");
+      await must(p, "document.querySelector('.poll-title')?.textContent === 'Ski trip with the team'", "the link did not open the poll");
+      await p.goto(`${base}/`);
+      await must(p, `${list} === ${JSON.stringify(`Ski trip with the team /p/${trip} | Team dinner /p/${dinner}`)}`, "the poll just seen is not first");
+      // × forgets a poll on this device only
+      await click(p, ".poll-list li:nth-child(2) .forget");
+      await must(p, `${list} === ${JSON.stringify(`Ski trip with the team /p/${trip}`)}`, "× did not remove the poll from the list");
+      assert((await p.evaluate("JSON.parse(localStorage.getItem('df.polls')).length")) === 1, "the forgotten poll is still stored");
+      assert((await call(base, "GET", `/api/polls/${dinner}`)).id === dinner, "the forgotten poll was deleted on the server");
     },
   },
 
@@ -411,9 +449,71 @@ export const CASES = [
       await click(p, "#fill");
       await click(p, "#fill-blanks");
       await serverHas(base, id, "Farid", { "2027-01-11": 4, "2027-01-09": 1 }, "blank days were not filled, or filled days were overwritten");
+      // ... and the screen shows the same at once (the filled weekend stays Available)
+      await must(p, "document.querySelector('.day[data-date=\"2027-01-09\"] .disc').classList.contains('s1') && document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s4')", "the screen repainted filled days with the blank fill");
       await click(p, "#undo");
       await serverHas(base, id, "Farid", { "2027-01-11": 0, "2027-01-09": 1 }, "undo did not take the blank fill back");
       await must(p, "document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s0')", "undo is not shown");
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+
+  {
+    id: "P7-rename-remove", path: "/", mask: [".expiry", "#toast"],
+    steps: async (p, base) => {
+      const { id, pids } = await seedTrip(base);
+      const asked = p.dialogs((d) => (d.type === "prompt" ? { accept: true, promptText: "Anaïs" } : { accept: true }));
+      try {
+        await open(p, base, `/p/${id}`, { me: { id, pid: pids.Ana } });
+        await call(base, "PATCH", `/api/polls/${id}/people/${pids.Ana}`, { travel: "full" });
+        await must(p, "document.querySelector('select[name=travel]')?.value === 'full'", "the page did not load my travel time");
+        // Rename in my bar: a prompt with my name; the page sends the name alone, my travel time stays
+        await click(p, await byText(p, ".mebar button", "Rename", "t-rename"));
+        await must(p, "document.querySelector('.mebar strong')?.textContent === 'Anaïs'", "the new name is not shown");
+        assert(asked.seen[0]?.type === "prompt" && asked.seen[0].defaultPrompt === "Ana", "the prompt does not offer the current name");
+        const me = (await call(base, "GET", `/api/polls/${id}`)).people.find((x) => x.id === pids.Ana);
+        assert(me.name === "Anaïs" && me.travel === "full", `saved as ${JSON.stringify(me)}`);
+        // Remove someone from their sheet (Table, their name), after a confirmation naming them
+        await click(p, '[data-tab="table"]');
+        await click(p, await byText(p, ".grid-table .who-btn", "Emma", "t-emma"));
+        await must(p, "document.querySelector('.sheet h3')?.textContent === 'Emma'", "Emma's sheet did not open");
+        await click(p, ".sheet .btn.danger");
+        await must(p, `${tabCount(5)} && !document.querySelector('.sheet')`, "Emma is still listed");
+        assert(asked.seen[1]?.type === "confirm" && asked.seen[1].message.includes("Emma"), "the removal was not confirmed first");
+        const names = (await call(base, "GET", `/api/polls/${id}`)).people.map((x) => x.name);
+        assert(!names.includes("Emma") && names.length === 5, `server still has ${names}`);
+      } finally {
+        asked.off();
+      }
+    },
+  },
+  {
+    id: "P8-no-live", path: "/", mask: [".expiry", "#toast"],
+    steps: async (p, base) => {
+      const { id, pids } = await seedTrip(base);
+      // the live channel is refused (429, past the limits of D23): the page must still follow the poll
+      const off = p.on("Fetch.requestPaused", (e) => p.send("Fetch.fulfillRequest", {
+        requestId: e.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from('{"error":"too_many_channels"}').toString("base64"),
+      }).catch(() => {}));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/events", requestStage: "Request" }] });
+      try {
+        await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
+        // someone else changes the poll: nothing tells this page...
+        await call(base, "POST", `/api/polls/${id}/people`, { name: "Zed" });
+        await sleep(500);
+        assert(await p.evaluate(tabCount(6)), "the page heard a change without its live channel");
+        // ... until our own save is answered with a version 2 ahead: the page loads the poll at once
+        await press(p, day("2027-01-13"), 60);
+        await serverHas(base, id, "Farid", { "2027-01-13": 1 }, "the tap was not saved");
+        await must(p, tabCount(7), "a change seen in our save's answer was not loaded", 3000);
+        // with nothing at all to tell it, the page asks again every 30 s
+        await call(base, "POST", `/api/polls/${id}/people`, { name: "Yann" });
+        await must(p, tabCount(8), "the page did not load the change within 35 s without live updates", 35000);
+      } finally {
+        await p.send("Fetch.disable").catch(() => {});
+        off();
+      }
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -467,6 +567,16 @@ export const CASES = [
       await click(p, '[data-tab="table"]');
       await click(p, ".grid-table tbody tr:nth-child(3) .who-btn");
       await must(p, "/Chloé/.test(document.querySelector('.sheet h3')?.textContent || '')", "the person sheet did not open");
+      // "Fill as Chloé": this device now paints Chloé's answers
+      const target = "2027-01-05";
+      const was = (await answersOf(base, id, "Chloé")).get(target) || 0;
+      const status = [1, 2, 3, 4].find((v) => v !== was);
+      await click(p, ".sheet .btn.primary");
+      await must(p, "document.querySelector('.mebar strong')?.textContent === 'Chloé' && !!document.querySelector('.brushbar')", "Fill as did not make this device Chloé");
+      await click(p, `.brush[data-status="${status}"]`);
+      await press(p, day(target), 60);
+      await serverHas(base, id, "Chloé", { [target]: status }, "the tap did not paint Chloé's answers");
+      await p.evaluate("scrollTo(0, 0)");
     },
   },
   {
@@ -541,6 +651,10 @@ export const CASES = [
         await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
       }
       await serverHas(base, id, "Bo", { "2027-01-14:n": 4, "2027-01-14:a": 0 }, "parts mode did not paint only the night");
+      // a period in Parts mode (tap a start, long-press an end, both on the night band): only the nights
+      await press(p, day("2027-01-19"), 60, 0.88);
+      await press(p, day("2027-01-21"), 700, 0.88);
+      await serverHas(base, id, "Bo", { "2027-01-19:n": 4, "2027-01-20:n": 4, "2027-01-21:n": 4, "2027-01-20:a": 0, "2027-01-20:e": 0, "2027-01-21:a": 0 }, "the long-press in Parts mode did not paint only the nights");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -591,6 +705,30 @@ export const CASES = [
       }
       assert(travel === "full", `Ana's travel is ${travel}`);
       await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+  {
+    id: "E4-expiry-share", path: "/", mask: [".expiry", "#toast"],
+    steps: async (p, base) => {
+      // a poll far in the future, so the page does not depend on the real date; "today" is pinned
+      // 50 days after its last change (it is deleted after 60: the 14-day warning shows)
+      const { id } = await call(base, "POST", "/api/polls", { title: "Summer party", description: "", kind: "day", start: "2028-06-05", end: "2028-06-11", weekdays: "1111111" });
+      const v = await call(base, "GET", `/api/polls/${id}`);
+      const today = new Date(v.updatedAt + 50 * 86400000).toISOString().slice(0, 10);
+      await open(p, base, `/p/${id}`, { today });
+      await must(p, "document.querySelector('.expiry.soon')?.textContent.startsWith('This poll will be deleted on')", "the 14-day warning is not shown");
+      // Copy the link: the poll's address is in the clipboard
+      await p.grant(["clipboardReadWrite", "clipboardSanitizedWrite"], base);
+      const asked = p.dialogs(() => ({ accept: true }));
+      try {
+        await click(p, "#share");
+        await must(p, "document.querySelector('#toast')?.textContent === 'Link copied'", "the link was not copied");
+        const copied = await p.evaluate("navigator.clipboard.readText()");
+        assert(copied === `${base}/p/${id}`, `the clipboard holds ${copied}`);
+        assert(asked.seen.length === 0, "the copy fell back to a prompt");
+      } finally {
+        asked.off();
+      }
     },
   },
   {
