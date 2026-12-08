@@ -364,13 +364,13 @@ test("live updates: limits per address, then 429 (the page falls back to polling
       const ctl = new AbortController();
       const res = await fetch(`${t.base}/api/polls/${id}/events`, { headers: { "X-Forwarded-For": "198.51.100.31" }, signal: ctl.signal });
       assert.equal(res.status, 200);
-      open.push(ctl);
+      open.push({ ctl, res, reader: res.body.getReader() }); // kept: an unread response can be collected
     }
     assert.equal(t.hub.count, 2);
     const r = await t.call("GET", `/api/polls/${id}/events`, undefined, { as: "198.51.100.31" });
     assert.equal(r.status, 429);
     assert.equal((await t.call("GET", "/api/polls/AAAAAAAAAAAAAAAAAAAAAA/events", undefined, { as: "198.51.100.32" })).status, 404);
-    open.forEach((c) => c.abort());
+    open.forEach((c) => c.ctl.abort());
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(t.hub.count, 0);
   } finally {
@@ -384,7 +384,8 @@ test("live updates: limits per poll and in total", async () => {
   const listen = async (id, ip) => {
     const ctl = new AbortController();
     const res = await fetch(`${t.base}/api/polls/${id}/events`, { headers: { "X-Forwarded-For": ip }, signal: ctl.signal });
-    if (res.status === 200) open.push(ctl);
+    // keep the response and a reader on its body: an unread response can be collected, which closes the stream
+    if (res.status === 200) open.push({ ctl, res, reader: res.body.getReader() });
     else await res.body?.cancel();
     return res.status;
   };
@@ -400,7 +401,7 @@ test("live updates: limits per poll and in total", async () => {
     assert.equal(await listen(c, "198.51.100.54"), 429, "past the total");
     assert.ok(t.lines.some((l) => l.event === "sse_refused"));
   } finally {
-    open.forEach((x) => x.abort());
+    open.forEach((x) => x.ctl.abort());
     await t.close();
   }
 });
