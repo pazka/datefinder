@@ -74,7 +74,7 @@ Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made
 | N4-guide-title-missing | creating without a title | pick A moment, Next, Create | a moment offers 4 parts and skips travel; error shown, nothing created |
 | N5-guide-created | a poll created by the guide | A day, Change dates, dates, title, description, Create | "any time soon" suggests today → +3 months with the dates folded; the poll page opens with the deletion warning; settings stored as chosen |
 | N6-guide-around | suggested dates around a date (D26) | Several days, + +, Around a date 15 Jul 2027, give or take 2 weeks, −, Change dates, a hand-set end, +, −, 2 months, Create | the suggestion follows the date, the flexibility and the length; a hand-set date is kept until another choice, also through a length change; the stored range is the suggestion |
-| N7-guide-options | the guide's and Edit poll's settings | Weekend, Long weekends too, Change dates, Next month, Create; Several days, Day and evening, untick Evening, untick Sat and Sun, Create; Edit, 3 months, untick Wed, Whole days, Save | each poll read back from the server: `longWeekend: true` and a one-month range; `precision: half`, `parts: d`, `weekdays: 1111100`; after the edit a 3-month range from today, `weekdays: 1101100`, whole days |
+| N7-guide-options | the guide's and Edit poll's settings | Weekend, Long weekends too, Change dates, 6 months, 12 months, Next month, Create; Several days, Day and evening, untick Evening, untick Sat and Sun, Create; Edit, 3 months, untick Wed, Whole days, Save | each poll read back from the server: each quick range sets its dates (+182, +363, +30 days), `longWeekend: true` and a one-month range stored; `precision: half`, `parts: d`, `weekdays: 1111100`; after the edit a 3-month range from today, `weekdays: 1101100`, whole days |
 | P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people as Ana, then "change" next to my name | back to the 6 names; the page forgets who I was |
 | P2-new-person | a new person | type a name, add | fills at once; same name in another case = same person |
 | P3-me | my own calendar (light and dark) | open a poll, pick Ana in "Who are you?" | Ana's 84 days, brush on Available; the page remembers Ana; no new person is created |
@@ -105,7 +105,7 @@ fails on a wrong state before any picture is compared.
 Not covered yet:
 - the long press on a real phone (the touch events are emulated);
 - the share sheet of a phone (`navigator.clipboard` is used; when it fails, a prompt with the link is the fallback, not tested).
-- in the full-page shots at 1400 and 1024 px, the brush bar (fixed at the bottom of the window) is drawn over the last week of each month, so those days are never compared pixel by pixel. The page itself leaves 110 px under the bar, so a visitor scrolls past it. The functional checks still read those days back from the server.
+- in the full-page shots of the Fill tab, at every width (1400, 1024 and 390 px), the brush bar (fixed at the bottom of the window) is drawn over part of the calendar (the last week of each month on wide screens, a week of the grid on a phone), so those days are never compared pixel by pixel. The page itself leaves 110 px under the bar, so a visitor scrolls past it. The functional checks still read those days back from the server.
 - a 500 after the answer's headers were already sent (the connection is then cut): no route can fail that late in a test.
 
 ## Logs

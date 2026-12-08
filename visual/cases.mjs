@@ -365,8 +365,14 @@ export const CASES = [
       await click(p, "input[name=longWeekend]");
       await must(p, "document.querySelector('input[name=longWeekend]').checked", "Long weekends too did not tick");
       await click(p, "#change-dates");
+      // every quick range: 6 months, 12 months (just under a year), then back to Next month
+      const dates = (end) => `document.querySelector('input[name=start]').value === '${TODAY}' && document.querySelector('input[name=end]').value === '${end}'`;
+      await click(p, await byText(p, ".chips.quick .chip", "6 months", "t-6m"));
+      await must(p, dates(plus(TODAY, 182)), "6 months did not set the dates");
+      await click(p, await byText(p, ".chips.quick .chip", "12 months", "t-12m"));
+      await must(p, dates(plus(TODAY, 363)), "12 months did not set the dates");
       await click(p, await byText(p, ".chips.quick .chip", "Next month", "t-1m"));
-      await must(p, `document.querySelector('input[name=start]').value === '${TODAY}' && document.querySelector('input[name=end]').value === '${plus(TODAY, 30)}'`, "Next month did not set the dates");
+      await must(p, dates(plus(TODAY, 30)), "Next month did not set the dates");
       await click(p, "#next");
       await click(p, "#next");
       await p.evaluate(`(() => { const t = document.querySelector('input[name=title]'); t.value = 'Long weekend'; t.dispatchEvent(new Event('input')); return true; })()`);
