@@ -42,6 +42,7 @@ are most likely to work. Filling the calendar must be fast on a phone.
 | D23 | Live limits | SSE: <= 4 connections per IP, 100 per poll, 500 in total; each closes after 10 min and the browser reconnects; past a limit the page polls every 30 s; the server only says "poll X changed". |
 | D24 | Look | Direction **colour block**: each zone (header, recap, brush bar) a full-width band of its own strong colour; the calendar on a neutral background so the statuses read. |
 | D25 | Scope | **v0.1**: creator guide, brush filling, Me / Everyone (heat + table), recap with extension and travel, live updates, limits, cleanup, EN/FR, dark mode. **v0.2**: Guide me (experimental), history with restore, xlsx export + copy as text, pin / lock, poll trash. Later: time zone mode. |
+| D26 | Date bounds (owner, 2026-12-08, in v0.1) | Optional and simpler for simple events: the guide asks the event's length, then **roughly when**: "Any time soon" (today → +3 months) or "Around a date, give or take 1 week / 2 weeks / 1 month / 2 months" (default 2 weeks for a moment or a day, 1 month for a weekend or a trip, 2 months for a trip of 7 days or more). The FROM / TO bounds are **suggested**: around ± flex, the end stretched by the length so a trip starting on the last day still fits, never before today, at least length + 1 week. They stay folded under "Change dates"; dates set by hand win until "Use the suggestion" or another choice. Only FROM / TO are stored. |
 
 ## Open questions
 See the interview log in the session; answers are copied here as they come.

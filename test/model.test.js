@@ -5,6 +5,7 @@ import {
   BLANK, IFNEEDED, MAYBE, NO, YES,
   addDays, daysOf, decodeAnswers, defaultsFor, encodeAnswers, expandFill, heat, normalizeSettings,
   personInWindow, rank, slotsOf, weekday, dayNumber, windowsOf, cleanText,
+  defaultFlex, eventLength, suggestRange,
 } from "../web/js/model.js";
 
 const base = (over = {}) => normalizeSettings({ ...defaultsFor("day", "2027-03-01"), title: "T", ...over }).value;
@@ -195,4 +196,32 @@ test("heat: counts per status and score per slot", () => {
   const h = heat(s, [person("a", { "2027-03-01": YES }), person("b", { "2027-03-01": NO })]);
   assert.deepEqual(h.get("2027-03-01"), { counts: [0, 1, 0, 0, 1], score: 0.5, people: 2 });
   assert.deepEqual(h.get("2027-03-02").counts, [2, 0, 0, 0, 0]);
+});
+
+test("suggested dates: around a date, give or take, stretched by the event's length (D26)", () => {
+  const today = "2027-01-04";
+  const day = defaultsFor("day", today);
+  // a single day: +/- the flexibility
+  assert.deepEqual(suggestRange(day, "2027-03-15", "w1", today), { start: "2027-03-08", end: "2027-03-22" });
+  assert.equal(defaultFlex(day), "w2");
+  // a 5-day trip: the last start that still fits is around + flex, so the range ends 4 days later
+  const trip = { ...defaultsFor("days", today), length: 5 };
+  assert.equal(eventLength(trip), 5);
+  assert.deepEqual(suggestRange(trip, "2027-07-15", "m1", today), { start: "2027-06-15", end: "2027-08-18" });
+  assert.equal(defaultFlex({ ...trip, length: 10 }), "m2");
+  // a weekend lasts 2 days, a long one 3
+  const we = defaultsFor("weekend", today);
+  assert.equal(eventLength(we), 2);
+  assert.equal(eventLength({ ...we, longWeekend: true }), 3);
+  assert.deepEqual(suggestRange(we, "2027-05-01", "m1", today), { start: "2027-04-01", end: "2027-06-01" });
+  // never before today; an approximate date in the past means "from today"
+  assert.deepEqual(suggestRange(day, "2027-01-06", "w2", today), { start: today, end: "2027-01-20" });
+  assert.deepEqual(suggestRange(day, "2026-06-01", "w1", today), { start: today, end: "2027-01-11" });
+  // at least the event's length plus a week to choose from
+  assert.deepEqual(suggestRange({ ...trip, length: 21 }, today, "w1", today), { start: today, end: "2027-01-31" });
+  // the result is always a valid poll range
+  for (const f of ["w1", "w2", "m1", "m2"]) {
+    const r = suggestRange({ ...trip, length: 21 }, "2027-12-31", f, today);
+    assert.ok(normalizeSettings({ ...trip, length: 21, title: "x", ...r }).ok, f);
+  }
 });

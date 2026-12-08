@@ -231,6 +231,8 @@ export const CASES = [
     steps: async (p, base) => {
       await open(p, base, "/new");
       await click(p, '[data-kind="day"]');
+      await must(p, "/People will answer from 4 January 2027 to 4 April 2027/.test(document.querySelector('.suggest').textContent) && !document.querySelector('input[name=start]')", "any time soon should suggest the next 3 months, dates folded");
+      await click(p, "#change-dates");
       await p.evaluate(`(() => { const set = (n, v) => { const el = document.querySelector('input[name=' + n + ']'); el.value = v; el.dispatchEvent(new Event('change')); }; set('start', '2027-02-01'); return true; })()`);
       await sleep(50);
       await p.evaluate(`(() => { const el = document.querySelector('input[name=end]'); el.value = '2027-03-31'; el.dispatchEvent(new Event('change')); return true; })()`);
@@ -244,6 +246,43 @@ export const CASES = [
       const v = await call(base, "GET", `/api/polls/${id}`);
       assert(v.settings.kind === "day" && v.settings.start === "2027-02-01" && v.settings.end === "2027-03-31", `stored settings ${JSON.stringify(v.settings)}`);
       assert(v.settings.description === "In the park, bring a blanket", "description not stored");
+    },
+  },
+
+  {
+    id: "N6-guide-around", path: "/",
+    steps: async (p, base) => {
+      await open(p, base, "/new");
+      await click(p, '[data-kind="days"]');
+      await click(p, ".stepper button:last-child");
+      await click(p, ".stepper button:last-child");
+      await click(p, '.choice[data-value="around"]');
+      await p.evaluate(`(() => { const el = document.querySelector('input[name=around]'); el.value = '2027-07-15'; el.dispatchEvent(new Event('change')); return true; })()`);
+      // 5 days around 15 July, give or take a month (the default for a trip): the last start that fits is 15 Aug
+      await must(p, "document.querySelector('[data-flex=m1]').classList.contains('on') && /from 15 June 2027 to 18 August 2027/.test(document.querySelector('.suggest').textContent)", "the suggestion does not follow the date and the length");
+      await click(p, '[data-flex="w2"]');
+      await must(p, "/from 1 July 2027 to 2 August 2027/.test(document.querySelector('.suggest').textContent)", "give or take 2 weeks is not applied");
+      await click(p, ".stepper button:first-child");
+      await must(p, "/from 1 July 2027 to 1 August 2027/.test(document.querySelector('.suggest').textContent)", "a shorter event does not shorten the range");
+      // dates typed by hand win until "use the suggestion"
+      await click(p, "#change-dates");
+      await p.evaluate(`(() => { const el = document.querySelector('input[name=end]'); el.value = '2027-08-31'; el.dispatchEvent(new Event('change')); return true; })()`);
+      await must(p, "/Your dates: 1 July 2027 to 31 August 2027/.test(document.querySelector('.suggest').textContent) && !!document.querySelector('#use-suggestion')", "a hand-set date is not kept");
+      await click(p, '[data-flex="m2"]');
+      await must(p, "/from 15 May 2027 to 17 September 2027/.test(document.querySelector('.suggest').textContent)", "changing the flexibility should suggest again");
+      await click(p, "#next");
+      await click(p, "#next");
+      await p.evaluate(`(() => { const t = document.querySelector('input[name=title]'); t.value = 'Summer road trip'; t.dispatchEvent(new Event('input')); return true; })()`);
+      await click(p, "#create");
+      await must(p, "/^\\/p\\//.test(location.pathname)", "the poll was not created");
+      const v = await call(base, "GET", `/api/polls/${await p.evaluate("location.pathname.slice(3)")}`);
+      assert(v.settings.start === "2027-05-15" && v.settings.end === "2027-09-17" && v.settings.length === 4, `stored ${JSON.stringify(v.settings)}`);
+      await p.goto(`${base}/new`);
+      await must(p, ready, "guide");
+      await click(p, '[data-kind="days"]');
+      await click(p, '.choice[data-value="around"]');
+      await p.evaluate(`(() => { const el = document.querySelector('input[name=around]'); el.value = '2027-07-15'; el.dispatchEvent(new Event('change')); return true; })()`);
+      await click(p, "#change-dates");
     },
   },
 

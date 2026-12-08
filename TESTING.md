@@ -21,6 +21,7 @@ The Dockerfile also runs them in its build stage.
   - Travel: with a whole day, a No on the day before or after makes the person a No. With half a day, the last or first part counts, or else the neighbour day at half weight.
   - With several days, it shows how far the best window stretches and who drops out. The windows in the recap never overlap, and moments rank single parts of a day.
   - Heat gives counts and a score per slot.
+  - Suggested dates (D26): around a date ± the flexibility, stretched by the event's length, never before today, at least length + 1 week, always a valid range.
 - `server.test.js`: the API through a real HTTP server.
   - Creation: the guide's settings are accepted, and anything else gets 400 with the field named.
   - Quota and address: 5 polls per address over a rolling 2 months, counted at creation (deleting does not give one back). IPv6 counts per /64, and `X-Forwarded-For` is trusted only from the proxies.
@@ -63,7 +64,8 @@ Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made
 | N2-guide-when | dates and length for "several days" | pick Several days, + | 3 days by default, + adds one |
 | N3-guide-travel | travel question for a weekend | pick Weekend, Next, Whole day | starts on half a day, the choice changes |
 | N4-guide-title-missing | creating without a title | pick A moment, Next, Create | a moment offers 4 parts and skips travel; error shown, nothing created |
-| N5-guide-created | a poll created by the guide | A day, dates, title, description, Create | the poll page opens with the deletion warning; settings stored as chosen |
+| N5-guide-created | a poll created by the guide | A day, Change dates, dates, title, description, Create | "any time soon" suggests today → +3 months with the dates folded; the poll page opens with the deletion warning; settings stored as chosen |
+| N6-guide-around | suggested dates around a date (D26) | Several days, + +, Around a date 15 Jul 2027, give or take 2 weeks, −, Change dates, a hand-set end, 2 months, Create | the suggestion follows the date, the flexibility and the length; a hand-set date is kept until another choice; the stored range is the suggestion |
 | P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people | the 6 names offered |
 | P2-new-person | a new person | type a name, add | fills at once; same name in another case = same person |
 | P3-me | my own calendar (light and dark) | open with an identity | 84 days, brush on Available |

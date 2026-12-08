@@ -88,6 +88,40 @@ export function defaultsFor(kind, today = todayUTC()) {
   return { ...base, kind: "day", length: 1, precision: "day", parts: "" };
 }
 
+/** How long the event lasts, in days (a weekend is 2, a long one 3). */
+export function eventLength(s) {
+  if (s.kind === "days") return s.length;
+  if (s.kind === "weekend") return s.longWeekend ? 3 : 2;
+  return 1;
+}
+
+/** "Give or take" choices of the guide, in days. */
+export const FLEX = { w1: 7, w2: 14, m1: 30, m2: 61 };
+
+/** The flexibility the guide proposes first: tight for a single day, wider for a trip. */
+export function defaultFlex(s) {
+  if (s.kind === "moment" || s.kind === "day") return "w2";
+  if (s.kind === "weekend") return "m1";
+  return eventLength(s) >= 7 ? "m2" : "m1";
+}
+
+/**
+ * Suggested dates to ask people about, from an approximate date and a "give or take" (BRIEF D26):
+ * `around` ± flex, stretched by the event's length so a trip that starts on the last suggested day
+ * still fits, never before today, at least the event's length plus a week, at most LIMITS.spanDays.
+ */
+export function suggestRange(s, around, flex, today = todayUTC()) {
+  const len = eventLength(s);
+  const f = FLEX[flex] ?? FLEX[defaultFlex(s)];
+  const t0 = dayNumber(today);
+  const a = Math.max(dayNumber(around), t0);
+  let start = Math.max(a - f, t0);
+  let end = a + f + (len - 1);
+  end = Math.max(end, start + len - 1 + 7);
+  end = Math.min(end, start + LIMITS.spanDays - 1);
+  return { start: dateOf(start), end: dateOf(end) };
+}
+
 /**
  * Validates poll settings (creation and edit). Returns { ok: true, value } or { ok: false, error, field }.
  * `prev`: the stored settings when editing (missing fields keep their value).

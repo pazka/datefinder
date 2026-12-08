@@ -129,6 +129,11 @@ textarea { resize: vertical; min-height: 96px; }
 .chip.wide { padding: 0 14px; }
 .chip.on { background: var(--hero); color: #fff; }
 .chips.quick { margin: -6px 0 16px; }
+.chips.flex .chip { padding: 0 12px; }
+.suggest { background: var(--recap); color: var(--recap-ink); padding: 12px 14px; margin: 0 0 16px; }
+.suggest p { margin: 0 0 6px; font-weight: 700; }
+.suggest .links { display: flex; gap: 18px; flex-wrap: wrap; }
+.suggest .link { color: inherit; }
 .chips.names .chip { padding: 0 16px; background: var(--recap); color: var(--recap-ink); }
 
 .choices { display: grid; gap: 6px; }

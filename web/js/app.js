@@ -9,7 +9,7 @@ import { DICT, detectLang, getLang, longDate, monthTitle, setLang, shortDate, t,
 import {
   BLANK, IFNEEDED, LIMITS, MAYBE, NO, YES, KINDS, PRECISIONS, TRAVELS, WARN_DAYS,
   addDays, dayNumber, daysOf, decodeAnswers, defaultsFor, expandFill, heat, normalizeSettings, partsOf, rank,
-  slotKey, slotsOf, weekday,
+  slotKey, slotsOf, weekday, FLEX, defaultFlex, suggestRange,
 } from "./model.js";
 
 const root = document.getElementById("app");
@@ -231,8 +231,8 @@ function partToggles(s, onChange) {
       })));
 }
 
-/** The fields of "when" (dates, length, weekdays, precision) shared by the guide and the edit form. */
-function whenFields(s, set) {
+/** FROM / TO and the quick ranges. */
+function rangeFields(s, set) {
   const range = (months) => {
     const start = s.start < today() ? today() : s.start;
     set({ start, end: addDays(start, Math.round(months * 30.4)) });
@@ -246,6 +246,12 @@ function whenFields(s, set) {
     h("div", { class: "chips quick" },
       [[1, "in1m"], [3, "in3m"], [6, "in6m"], [12, "in12m"]].map(([m, k]) =>
         h("button", { type: "button", class: "chip wide", text: t(k), onclick: () => range(m === 12 ? 11.95 : m) }))),
+  ];
+}
+
+/** How long the event lasts: days for "several days", the long-weekend switch for a weekend. */
+function lengthFields(s, set) {
+  return [
     s.kind === "days"
       ? h("div", { class: "field" }, h("span", { text: t("minDays") }),
         h("div", { class: "stepper" },
@@ -259,6 +265,12 @@ function whenFields(s, set) {
         h("input", { type: "checkbox", name: "longWeekend", checked: s.longWeekend, onchange: (e) => set({ longWeekend: e.target.checked }) }),
         h("span", { text: t("longWeekend") }))
       : null,
+  ];
+}
+
+/** Weekdays and precision. */
+function slotFields(s, set) {
+  return [
     h("div", { class: "field" }, h("span", { text: t("onlyDays") }), weekdayChips(s.weekdays, (weekdays) => set({ weekdays }))),
     s.kind === "moment"
       ? h("div", { class: "field" }, h("span", { text: t("partsWanted") }), partToggles(s, (parts) => set({ parts })))
@@ -266,6 +278,41 @@ function whenFields(s, set) {
         choice(["day", "half", "quarter"].map((p) => [p, t(`precision_${p}`)]), s.precision,
           (precision) => set({ precision, parts: PRECISIONS[precision] }), "compact"),
         s.precision !== "day" ? partToggles(s, (parts) => set({ parts })) : null),
+  ];
+}
+
+/** The fields of "when" in the edit form (the guide suggests the dates instead, see roughlyFields). */
+function whenFields(s, set) {
+  return [rangeFields(s, set), lengthFields(s, set), slotFields(s, set)];
+}
+
+/**
+ * Guide: "roughly when?" (BRIEF D26). Any time soon, or around a date give or take; the dates people
+ * answer are suggested from that and the event's length, and can still be set by hand.
+ */
+function roughlyFields(g, s, setW, setRange) {
+  const w = g.when;
+  return [
+    h("div", { class: "field" }, h("span", { text: t("roughly") }),
+      choice([["any", t("anySoon")], ["around", t("aroundDate")]], w.mode, (mode) => setW({ mode, custom: false }), "compact")),
+    w.mode === "around"
+      ? h("div", { class: "row2" },
+        h("label", { class: "field" }, h("span", { text: t("around") }),
+          h("input", { type: "date", name: "around", value: w.around, min: today(), onchange: (e) => e.target.value && setW({ around: e.target.value, custom: false }) })),
+        h("div", { class: "field" }, h("span", { text: t("giveOrTake") }),
+          h("div", { class: "chips flex" }, Object.keys(FLEX).map((f) =>
+            h("button", {
+              type: "button", class: `chip ${(w.flex || defaultFlex(s)) === f ? "on" : ""}`, dataset: { flex: f },
+              "aria-pressed": (w.flex || defaultFlex(s)) === f ? "true" : "false", text: t(`flex_${f}`),
+              onclick: () => setW({ flex: f, custom: false }),
+            })))))
+      : null,
+    h("div", { class: "suggest band-suggest" },
+      h("p", { text: t(w.custom ? "datesSet" : "datesSuggested", { from: longDate(s.start), to: longDate(s.end) }) }),
+      h("div", { class: "links" },
+        h("button", { type: "button", class: "link", id: "change-dates", "aria-expanded": w.open ? "true" : "false", text: t(w.open ? "hideDates" : "changeDates"), onclick: () => setW({ open: !w.open }) }),
+        w.custom ? h("button", { type: "button", class: "link", id: "use-suggestion", text: t("useSuggestion"), onclick: () => setW({ custom: false }) }) : null)),
+    w.open ? rangeFields(s, setRange) : null,
   ];
 }
 
@@ -289,12 +336,37 @@ function aboutFields(s, set, errors) {
 
 function newPage() {
   document.title = `${t("create")} · datefinder`;
-  const g = { step: 0, s: defaultsFor("day", today()), errors: {}, quota: null, busy: false };
+  const g = {
+    step: 0, s: defaultsFor("day", today()), errors: {}, quota: null, busy: false,
+    // D26: the dates are suggested from "roughly when" + the event's length until set by hand
+    when: { mode: "any", around: addDays(today(), 30), flex: null, custom: false, open: false },
+  };
+  const suggest = () => {
+    if (g.when.custom) return;
+    const r = g.when.mode === "around"
+      ? suggestRange(g.s, g.when.around, g.when.flex || defaultFlex(g.s), today())
+      : { start: today(), end: defaultsFor(g.s.kind, today()).end };
+    Object.assign(g.s, r);
+  };
   const steps = () => (g.s.kind === "moment" ? ["kind", "when", "about"] : ["kind", "when", "travel", "about"]);
   api.quota().then((q) => { g.quota = q; render(); }).catch(() => {});
 
   const set = (patch) => {
     Object.assign(g.s, patch);
+    suggest();
+    g.errors = {};
+    render();
+  };
+  const setW = (patch) => {
+    Object.assign(g.when, patch);
+    suggest();
+    g.errors = {};
+    render();
+  };
+  // FROM / TO typed by hand: no more suggestion until "use the suggestion"
+  const setRange = (patch) => {
+    Object.assign(g.s, patch);
+    g.when.custom = true;
     g.errors = {};
     render();
   };
@@ -303,7 +375,7 @@ function newPage() {
     const v = normalizeSettings(g.s);
     if (!v.ok) {
       g.errors = { [v.field === "title" || v.field === "description" ? v.field : "when"]: t(`error_${v.error}`) };
-      if (!["title", "description"].includes(v.field)) g.step = 1;
+      if (!["title", "description"].includes(v.field)) { g.step = 1; g.when.open = true; }
       return render();
     }
     g.busy = true;
@@ -335,13 +407,20 @@ function newPage() {
             onclick: () => {
               const keep = { title: g.s.title, description: g.s.description };
               g.s = { ...defaultsFor(k, today()), ...keep };
+              suggest();
               g.step = 1;
               render();
             },
           }, h("strong", { text: t(`kind_${k}`) }), h("span", { text: t(`kind_${k}_help`) })))),
       ];
     } else if (step === "when") {
-      body = [h("h2", { class: "step-title", text: t("stepWhen") }), whenFields(g.s, set), g.errors.when ? h("p", { class: "error", text: g.errors.when }) : null];
+      body = [
+        h("h2", { class: "step-title", text: t("stepWhen") }),
+        lengthFields(g.s, set),
+        roughlyFields(g, g.s, setW, setRange),
+        g.errors.when ? h("p", { class: "error", text: g.errors.when }) : null,
+        slotFields(g.s, set),
+      ];
     } else if (step === "travel") {
       body = [h("h2", { class: "step-title", text: t("stepTravel") }), travelChoice(g.s, set)];
     } else {
