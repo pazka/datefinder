@@ -5,14 +5,12 @@ through **hosh-deploy** (§1); a first install is a one-time on-box registration
 deploy itself also comes from GitHub Actions. `.env.example`
 defaults already fit the box; the **owner** only provides secrets.
 
-> **Stage: bootstrap (v0.1.0).** The release on `main` is a placeholder: one page, `/healthz` with a real
-> write to `/data`, JSON logs, no API and no user data. It exists so the box can register the app and
-> run its first deploy (§1b) before the app's first full release, which then deploys itself through the
-> same path. Its `POST_DEPLOY` smoke checks: health with the volume written, the page with its CSP and
-> noindex, 404 for anything else (no dotfile), 405 for a write. §2 to §5 describe the full app.
-> **While v0.1.0 runs, the box smoke and the uptime markers use §3a only** (checks that stay true for
-> the app too). §3 applies once the app's release (v0.2.0) is deployed; its journal entry on
-> `pazka/hosh-management#58` will tell the box to widen `svc_datefinder`.
+> **Stages.** v0.1.0 was the bootstrap: a placeholder (one page, `/healthz` with a real write to `/data`,
+> JSON logs, no API, no user data) so the box could register the app and run its first deploy (§1b).
+> **From v0.2.0 on, the release is the app** and deploys itself through the same path, with the same
+> compose file, env file and `POST_DEPLOY` command (only `server/smoke.js` checks more, §3).
+> Once v0.2.0 is deployed, the box widens `svc_datefinder` from §3a to §3 and the uptime markers stay
+> those of §3a; the journal entry on `pazka/hosh-management#58` for that deploy says so.
 
 ## 1. How releases go live (hosh-deploy — the only deploy path on the box)
 
@@ -71,7 +69,7 @@ Every variable has a working default; nobody needs to set any. Owner-tunable lim
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `APP_IMAGE` | `ghcr.io/pazka/datefinder:v0.1.0` | image the compose file runs (hosh-deploy rewrites the tag) |
+| `APP_IMAGE` | `ghcr.io/pazka/datefinder:v0.2.0` | image the compose file runs (hosh-deploy rewrites the tag) |
 | `APP_BIND` | `127.0.0.1:9144` | loopback port Traefik reaches |
 | `APP_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128,172.16.0.0/12` | who may set `X-Forwarded-For` (Traefik on the host network reaches the container through the docker bridge) |
 | `APP_BASE_URL` | `https://datefinder.hosh.it` | informative only in v0.1 (the page shares its own address) |
@@ -100,7 +98,7 @@ behind or using anyone's quota. From outside (box `scripts/smoke.sh`), the same 
 | `DELETE /` | 405 |
 | in-container only: a database write rolled back | `smoke.js` prints `ok    database: write round-trip …` |
 
-## 3a. Checks for every release, bootstrap v0.1.0 included (box smoke + uptime until v0.2.0)
+## 3a. Checks that hold for every release, bootstrap v0.1.0 included (box smoke until v0.2.0, uptime always)
 These hold for the placeholder and for the app, so the box can watch the site from the first deploy.
 
 | Check | Expected |
