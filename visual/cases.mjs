@@ -655,6 +655,8 @@ export const CASES = [
       await press(p, day("2027-01-19"), 60, 0.88);
       await press(p, day("2027-01-21"), 700, 0.88);
       await serverHas(base, id, "Bo", { "2027-01-19:n": 4, "2027-01-20:n": 4, "2027-01-21:n": 4, "2027-01-20:a": 0, "2027-01-20:e": 0, "2027-01-21:a": 0 }, "the long-press in Parts mode did not paint only the nights");
+      // the number of a day in parts reads on its blank bands (ink with a halo, not white as on a filled day)
+      await must(p, "getComputedStyle(document.querySelector('.day[data-date=\"2027-01-20\"] .num')).color !== 'rgb(255, 255, 255)'", "the day number is white over blank parts");
       await p.evaluate("scrollTo(0, 0)");
     },
   },

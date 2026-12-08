@@ -993,7 +993,10 @@ function pollPage(id) {
         if (on) {
           if (mode === "me" && me) {
             if (!parts.length) disc.className = `disc s${me.answers.get(date) || 0}`;
-            else disc.append(...parts.map((p) => h("span", { class: `band-part s${me.answers.get(slotKey(date, p)) || 0}`, dataset: { part: p } })));
+            else {
+              disc.classList.add("parts");
+              disc.append(...parts.map((p) => h("span", { class: `band-part s${me.answers.get(slotKey(date, p)) || 0}`, dataset: { part: p } })));
+            }
           } else if (mode === "all") {
             const keys = parts.length ? parts.map((p) => slotKey(date, p)) : [date];
             let yes = 0;
@@ -1009,6 +1012,7 @@ function pollPage(id) {
               if (c) disc.style.background = c;
               else disc.className = "disc s0";
             } else {
+              disc.classList.add("parts");
               disc.append(...keys.map((k) => {
                 const c = fill(k);
                 const b = h("span", { class: `band-part ${c ? "" : "s0"}`, dataset: { part: k.split(":")[1] } });

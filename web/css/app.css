@@ -222,6 +222,8 @@ textarea { resize: vertical; min-height: 96px; }
 .mode-me .day.on .disc:not(.s0) .num, .mode-all .day.on .disc .num { color: #fff; text-shadow: 0 0 2px rgba(0,0,0,.45); }
 .mode-me .day.on .disc.s2 .num { color: #2a1a00; text-shadow: none; }
 .mode-me .day.on .disc.s0 .num, .mode-all .day.on .disc.s0 .num { color: var(--ink); text-shadow: none; }
+/* a day in parts mixes blank and coloured bands: ink with a halo of the page reads on all of them */
+.mode-me .day.on .disc.parts .num, .mode-all .day.on .disc.parts .num { color: var(--ink); text-shadow: 0 0 2px var(--paper), 0 0 3px var(--paper), 0 0 4px var(--paper); }
 .day.off .disc { background: transparent; }
 .day.off .num { color: var(--off); font-weight: 600; }
 .day.pad { visibility: hidden; }
