@@ -18,23 +18,25 @@ The Dockerfile also runs them in its build stage.
   - Dates are plain calendar dates. The settings check covers every field (kind, length, precision, parts, range, weekdays, travel), and text is cleaned of control and bidi characters.
   - Slots only fall on the allowed weekdays. Answers round-trip through their compact string, and quick fills and strokes only reach the poll's own slots.
   - Ranking puts the fewest No first, then score, then fewest blanks, then the earliest date. A window counts as each person's worst day or part.
-  - Travel: with a whole day, a No on the day before or after makes the person a No. With half a day, the last or first part counts, or else the neighbour day at half weight.
+  - Travel: with a whole day, a No on the day before or after makes the person a No, and each window names the people its travel day turns into a No. With half a day, the last or first part counts, or else the neighbour day at half weight.
   - With several days, it shows how far the best window stretches and who drops out. The windows in the recap never overlap, and moments rank single parts of a day.
   - Heat gives counts and a score per slot.
   - Suggested dates (D26): around a date ± the flexibility, stretched by the event's length, never before today, at least length + 1 week, always a valid range.
 - `server.test.js`: the API through a real HTTP server.
-  - Creation: the guide's settings are accepted, and anything else gets 400 with the field named.
+  - Creation: the guide's settings are accepted, and anything else gets 400 with the field named. Each field's own check is tried with a bad value, on creation and on edit (never a 500, nothing stored or recorded).
   - Quota and address: 5 polls per address over a rolling 2 months, counted at creation (deleting does not give one back). IPv6 counts per /64, and `X-Forwarded-For` is trusted only from the proxies.
-  - Bodies are JSON only, at most 16 KB, and bad JSON is refused.
-  - People: a name is unique whatever its case, so picking it again means "this is me". There are at most 60 people, rename and remove work, and removing someone keeps their whole line in the change record.
-  - Painting: strokes, the period fill, "only blank days", and slots outside the poll are refused.
-  - Settings: anyone can edit them. Days leaving the range are hidden, not deleted. Parts to whole day keeps the worst part, and whole day to parts copies the day; back and forth, answers painted since always win over those kept from an earlier conversion. Every answer a conversion overwrites or removes is kept in the settings change (`replaced`, Q39); changing which parts a parts poll has converts nothing.
+  - Bodies are JSON only, at most 16 KB, and bad JSON is refused. The 16 KB also stops a streamed body sent without a length: nothing past it is read or stored.
+  - People: a name is unique whatever its case, so picking it again means "this is me". There are at most 60 people, rename and remove work, and removing someone keeps their whole line in the change record. A name and a travel time are checked on add and on edit.
+  - A read or write on a poll that does not exist gets 404 `poll_not_found`.
+  - Painting: strokes, the period fill, "only blank days", and slots outside the poll are refused. A quick fill with a bad date or weekday mask paints nothing.
+  - Settings: anyone can edit them. Days leaving the range are hidden, not deleted. Parts to whole day keeps the worst part, and whole day to parts copies the day; back and forth, answers painted since always win over those kept from an earlier conversion. Every answer a conversion overwrites or removes is kept in the settings change (`replaced`, Q39); changing which parts a parts poll has converts nothing, and a part unticked in Edit poll (its answers hidden) does not count when going to whole days.
   - Every saved change moves the version and the expiry date. A poll without a change for 60 days is deleted with everything in it.
   - Global caps: past the live-poll cap or the database size, creation gets 503.
   - Rate limits per address and per minute (reads and writes).
   - Past the database size, nobody new can be added to a poll (an existing name still answers).
-  - Live updates (Server-Sent Events): a page hears every change of its poll and only of its poll. The limits per address, per poll and in total are each enforced (429, logged).
-  - Pages: the CSP has no inline code, the robots header is noindex, unknown files get 404, unknown methods get 405.
+  - Live updates (Server-Sent Events): a page hears every change of its poll and only of its poll. The limits per address, per poll and in total are each enforced (429, logged), and closing a channel frees exactly one place for its address.
+  - Pages: the CSP has no inline code, the robots header is noindex, unknown files get 404, unknown methods get 405 (an API route asked with another method too, and `/healthz`).
+  - An unexpected error answers 500 `internal` and writes one `error` line with the route and the error, with the URL and the poll id hidden.
 - `log.test.js`: the JSON log lines (startup with the config names, shutdown, errors, purge at start and again on its timer). No poll id, name, address or query string ever reaches a log. A data directory that cannot be written gives one error line and exit 1.
 
 ## Container smoke (`server/smoke.js`)
@@ -80,6 +82,7 @@ Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made
 | G5-fill-as-other | acting for someone else | a name in the table | the person sheet opens |
 | G6-empty-poll | a poll nobody answered | open it | "No answers yet" |
 | G7-live | live update | another device saves a fill | the page updates without a reload |
+| G8-travel-no | a travel day that makes someone a No (D13) | tap the first window of a poll with a whole travel day | the detail says "Travel day is a No for Ana" |
 | D1-parts | parts of the day (light and dark) | a moment poll: tap a day; Parts mode, tap the bottom band | a tap paints every part; Parts mode paints only the night |
 | D2-parts-everyone | best moment with parts | Everyone tab | the best moment is an evening |
 | E1-edit | editing the poll | Edit, new title, Save | shown and saved; the form shows the poll |

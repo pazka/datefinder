@@ -136,6 +136,21 @@ test("travel, whole day: a No the day before or after makes the person a No; May
   assert.equal(personInWindow(s, win, person("a", { ...core, "2027-03-01": NO }, "none"), allowed).status, YES);
 });
 
+test("ranking: each window names the people its travel day turns into a No", () => {
+  const s = { ...base({ start: "2027-03-01", end: "2027-03-06" }), kind: "days", length: 2, travel: "full" };
+  const core = { "2027-03-03": YES, "2027-03-04": YES };
+  const people = [
+    person("Ana", { ...core, "2027-03-02": NO }), // can come, but not travel the day before
+    person("Bo", { ...core, "2027-03-05": NO }), // nor the day after
+    person("Cy", { ...core, "2027-03-02": NO }, "none"), // does not travel: not a No
+    person("Dee", { "2027-03-03": NO, "2027-03-04": YES }), // a No in the window itself, not for travel
+  ];
+  const w = rank(s, people).windows.find((x) => x.days[0] === "2027-03-03");
+  assert.deepEqual(w.travelNo, ["Ana", "Bo"]);
+  assert.deepEqual(w.who[NO], ["Ana", "Bo", "Dee"]);
+  assert.deepEqual(rank(s, people.slice(2)).windows.find((x) => x.days[0] === "2027-03-03").travelNo, []);
+});
+
 test("travel, half a day: neighbour parts with parts, half weight without", () => {
   const s = { ...base({ start: "2027-03-01", end: "2027-03-05" }), kind: "days", length: 2, travel: "half" };
   const allowed = new Set(daysOf(s));

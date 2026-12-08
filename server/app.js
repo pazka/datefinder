@@ -185,7 +185,9 @@ export function createApp({ config, store, staticFiles, log, salt, proxies, read
       const durMs = Math.round(now() - start);
       const fields = { req_id: reqId, method: req.method, route, status: res.statusCode, dur_ms: durMs };
       if (!res.writableFinished && route !== "/api/polls/:id/events") fields.aborted = true;
-      const extra = failure ? errField(failure, [req.url, pathname]) : {};
+      // the poll id may also appear on its own in an error message (an SQL value, say): hidden too
+      const ids = (r?.params || []).filter((v) => v.length === 22);
+      const extra = failure ? errField(failure, [req.url, pathname, ...ids]) : {};
       const event = failure ? "request_failed" : "http";
       if (route === "/healthz" || route === "/api/polls/:id/events") log.debug(event, "request", { ...fields, ...extra });
       else if (res.statusCode >= 500) log.error(event, "server error", { ...fields, ...extra });

@@ -1,5 +1,6 @@
 // The API through real HTTP: what is saved is read back from the server, never from what was sent.
 import assert from "node:assert/strict";
+import { request } from "node:http";
 import { after, before, test } from "node:test";
 
 import { EXPIRY_MS, Store } from "../server/store.js";
@@ -90,6 +91,102 @@ test("bodies: JSON only, 16 KB at most, validated field by field", async () => {
   assert.equal((await s.call("GET", "/api/quota", undefined, { as })).json.used, 0);
 });
 
+test("bodies: a streamed body (no Content-Length) is cut at 16 KB, nothing is read past it or stored", async () => {
+  const as = ip();
+  const body = JSON.stringify({ ...poll(), pad: "x".repeat(40000) }); // valid poll + an ignored field
+  const answer = await new Promise((resolve) => {
+    const u = new URL(s.base + "/api/polls");
+    const req = request(
+      { host: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { "Content-Type": "application/json", "Transfer-Encoding": "chunked", "X-Forwarded-For": as } },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+        res.on("error", () => resolve(res.statusCode));
+      },
+    );
+    req.on("error", (e) => resolve(e.code)); // the server may reset the connection after its 413
+    for (let i = 0; i < body.length; i += 4000) req.write(body.slice(i, i + 4000));
+    req.end();
+  });
+  assert.ok([413, "ECONNRESET", "EPIPE"].includes(answer), `got ${answer}`);
+  assert.equal((await s.call("GET", "/api/quota", undefined, { as })).json.used, 0);
+});
+
+test("settings check: every field refuses a bad value with its own code (400, never 500)", async () => {
+  const as = ip();
+  const cases = [
+    [{ start: "zzz" }, "start", "bad_date"],
+    [{ end: "zzz" }, "end", "bad_date"],
+    [{ end: "2027-13-45" }, "end", "bad_date"],
+    [{ precision: "hour" }, "precision", "bad_precision"],
+    [{ precision: "half", parts: "x" }, "parts", "bad_parts"],
+    [{ kind: "week" }, "kind", "bad_kind"],
+    [{ length: 99 }, "length", "bad_length"],
+    [{ weekdays: "12" }, "weekdays", "bad_weekdays"],
+    [{ travel: "x".repeat(5000) }, "travel", "bad_travel"],
+  ];
+  for (const [over, field, error] of cases) {
+    const r = await s.call("POST", "/api/polls", poll(over), { as });
+    assert.equal(r.status, 400, JSON.stringify(over));
+    assert.deepEqual(r.json, { error, field }, JSON.stringify(over));
+  }
+  const id = await newPoll();
+  for (const [over, field, error] of cases) {
+    const r = await s.call("PATCH", `/api/polls/${id}`, over, { as });
+    assert.equal(r.status, 400, JSON.stringify(over));
+    assert.deepEqual(r.json, { error, field }, JSON.stringify(over));
+  }
+  assert.equal((await s.call("GET", "/api/quota", undefined, { as })).json.used, 0);
+  assert.equal(s.store.changes(id).filter((c) => c.kind === "settings").length, 0, "no refused edit is recorded");
+});
+
+test("people: name and travel time are checked on add and on edit; nothing bad is stored", async () => {
+  const id = await newPoll();
+  const as = ip();
+  const add = (body) => s.call("POST", `/api/polls/${id}/people`, body, { as });
+  const people = async () => (await s.call("GET", `/api/polls/${id}`, undefined, { as })).json.people;
+  assert.deepEqual((await add({ name: "Ana", travel: "x".repeat(5000) })).json, { error: "bad_travel", field: "travel" });
+  assert.deepEqual((await add({ name: "Ana", travel: 3 })).json, { error: "bad_travel", field: "travel" });
+  assert.deepEqual((await add({ name: "  " })).json, { error: "name_required", field: "name" });
+  assert.deepEqual((await add({ name: "a".repeat(41) })).json, { error: "name_too_long", field: "name" });
+  assert.deepEqual(await people(), []);
+  const r = await add({ name: "Ana", travel: "full" });
+  assert.equal(r.status, 201);
+  const edit = (body) => s.call("PATCH", `/api/polls/${id}/people/${r.json.id}`, body, { as });
+  for (const [body, error, field] of [
+    [{ travel: "x".repeat(5000) }, "bad_travel", "travel"],
+    [{ travel: "fast" }, "bad_travel", "travel"],
+    [{ name: "" }, "name_required", "name"],
+    [{ name: "a".repeat(41) }, "name_too_long", "name"],
+  ]) {
+    const e = await edit(body);
+    assert.equal(e.status, 400, JSON.stringify(body));
+    assert.deepEqual(e.json, { error, field });
+  }
+  assert.deepEqual((await people()).map((p) => [p.name, p.travel]), [["Ana", "full"]]);
+  assert.equal((await edit({ name: "Ana B", travel: null })).status, 200);
+  assert.deepEqual((await people()).map((p) => [p.name, p.travel]), [["Ana B", null]]);
+});
+
+test("writes on a poll that does not exist answer 404 poll_not_found", async () => {
+  const as = ip();
+  const gone = "AAAAAAAAAAAAAAAAAAAAAA";
+  const id = await newPoll();
+  const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Ana" }, { as })).json.id;
+  for (const [method, path, body] of [
+    ["GET", `/api/polls/${gone}`],
+    ["PATCH", `/api/polls/${gone}`, { title: "x" }],
+    ["POST", `/api/polls/${gone}/people`, { name: "Ana" }],
+    ["PATCH", `/api/polls/${gone}/people/${pid}`, { name: "Bo" }],
+    ["DELETE", `/api/polls/${gone}/people/${pid}`],
+    ["POST", `/api/polls/${gone}/people/${pid}/paint`, { status: 1, slots: ["2027-01-04"] }],
+  ]) {
+    const r = await s.call(method, path, body, { as });
+    assert.equal(r.status, 404, `${method} ${path}`);
+    assert.equal(r.json.error, "poll_not_found", `${method} ${path}`);
+  }
+});
+
 test("people: a name is unique whatever its case; picking it again means 'this is me'", async () => {
   const id = await newPoll();
   const a = await s.call("POST", `/api/polls/${id}/people`, { name: "Zoé" });
@@ -134,6 +231,12 @@ test("painting: strokes, quick fills, only blanks, eraser; read back as one char
   assert.equal(r.json.changed, 0);
   assert.equal((await paint({ status: 7, slots: [] })).json.error, "bad_status");
   assert.equal((await paint({ status: 1 })).json.error, "bad_slots");
+  // a quick fill with a bad bound or a bad weekday mask paints nothing
+  for (const fill of [{ from: "zzz" }, { to: "2027-02-30" }, { weekdays: "12" }, { weekdays: 1111111 }]) {
+    const r = await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 3, fill }, { as: "203.0.113.250" });
+    assert.deepEqual(r.json, { error: "bad_slots", field: "slots" }, JSON.stringify(fill));
+  }
+  assert.equal(await answers(), "1022244");
   assert.equal((await paint({ status: 1, slots: Array(601).fill("2027-03-01") })).status, 400);
   // every change is recorded with what it replaced (Q39)
   const log = s.store.changes(id);
@@ -217,6 +320,20 @@ test("precision changes keep what they overwrite or remove in the change record 
   await s.call("PATCH", `/api/polls/${id}`, { precision: "quarter", parts: "maen" });
   assert.equal(await answers(), "001000400000");
   assert.equal(lastReplaced(), undefined);
+});
+
+test("parts unticked in Edit poll stay out of the whole day: a hidden No does not turn the day into a No", async () => {
+  const id = await newPoll({ kind: "day", precision: "quarter", parts: "maen", start: "2027-03-01", end: "2027-03-01" });
+  const as = ip();
+  const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Ana" }, { as })).json.id;
+  const answers = async () => (await s.call("GET", `/api/polls/${id}`)).json.people[0].answers;
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, slots: ["2027-03-01:m", "2027-03-01:e", "2027-03-01:n"] }, { as });
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 4, slots: ["2027-03-01:a"] }, { as });
+  assert.equal(await answers(), "1411");
+  await s.call("PATCH", `/api/polls/${id}`, { parts: "men" }, { as }); // afternoon unticked: its No is hidden, still stored
+  assert.equal(await answers(), "111");
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "day" }, { as });
+  assert.equal(await answers(), "1");
 });
 
 test("a precision change records what it replaced for each person separately", async () => {
@@ -399,6 +516,64 @@ test("live updates: limits per address, then 429 (the page falls back to polling
   }
 });
 
+test("live updates: closing one channel frees one place for its address, not all of them", async () => {
+  const t = await start({ env: { APP_SSE_PER_IP: "2" } });
+  const open = async () => {
+    const ctl = new AbortController();
+    const res = await fetch(`${t.base}/api/polls/${id}/events`, { headers: { "X-Forwarded-For": "198.51.100.41" }, signal: ctl.signal });
+    return { ctl, res, reader: res.status === 200 ? res.body.getReader() : null };
+  };
+  let id;
+  const kept = [];
+  try {
+    id = (await t.call("POST", "/api/polls", poll(), { as: "198.51.100.40" })).json.id;
+    const a = await open();
+    const b = await open();
+    kept.push(a, b);
+    assert.deepEqual([a.res.status, b.res.status], [200, 200]);
+    a.ctl.abort();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(t.hub.count, 1);
+    const c = await open();
+    kept.push(c);
+    assert.equal(c.res.status, 200, "the place freed by the closed channel");
+    const d = await open();
+    kept.push(d);
+    assert.equal(d.res.status, 429, "two are open again: the address is at its limit");
+    assert.equal(t.hub.count, 2);
+  } finally {
+    kept.forEach((c) => c.ctl.abort());
+    await t.close();
+  }
+});
+
+test("an unexpected error answers 500 internal and is logged at error with the route, never the URL", async () => {
+  const id = await newPoll();
+  const view = s.store.view;
+  s.store.view = () => {
+    throw new TypeError(`boom while reading ${id}`);
+  };
+  const from = s.lines.length;
+  let r;
+  try {
+    r = await s.call("GET", `/api/polls/${id}`);
+  } finally {
+    s.store.view = view;
+  }
+  assert.equal(r.status, 500);
+  assert.deepEqual(r.json, { error: "internal" });
+  await new Promise((done) => setTimeout(done, 50)); // the line is written when the response closes
+  const errors = s.lines.slice(from).filter((l) => l.level === "error");
+  assert.equal(errors.length, 1, JSON.stringify(s.lines.slice(from)));
+  const [line] = errors;
+  assert.equal(line.status, 500);
+  assert.equal(line.route, "/api/polls/:id");
+  assert.equal(line.err.type, "TypeError");
+  assert.ok(!JSON.stringify(line).includes(id), "the poll id is hidden");
+  assert.match(line.err.message, /<hidden>/);
+  assert.equal((await s.call("GET", `/api/polls/${id}`)).status, 200, "the next request is served");
+});
+
 test("live updates: limits per poll and in total", async () => {
   const t = await start({ env: { APP_SSE_PER_POLL: "2", APP_SSE_TOTAL: "3" } });
   const open = [];
@@ -442,6 +617,14 @@ test("pages, headers and refusals", async () => {
   }
   assert.equal((await s.call("PUT", `/api/polls/${id}`, {})).status, 405);
   assert.equal((await s.call("POST", "/", {})).status, 405);
+  // an API route that exists for another method: 405, also for GET (not the 404 of an unknown route)
+  for (const path of ["/api/polls", `/api/polls/${id}/people`, `/api/polls/${id}/people/1`, `/api/polls/${id}/people/1/paint`]) {
+    const r = await s.call("GET", path);
+    assert.equal(r.status, 405, path);
+    assert.equal(r.json.error, "method_not_allowed", path);
+  }
+  assert.equal((await s.call("DELETE", "/api/quota")).json.error, "method_not_allowed");
+  assert.equal((await s.call("POST", "/healthz", {})).status, 405);
   const h = await s.call("GET", "/healthz");
   assert.equal(h.json.status, "ok");
   assert.equal(h.json.db, "ok");
