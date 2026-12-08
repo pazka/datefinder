@@ -46,6 +46,8 @@ test("healthz writes to the data directory; 503 when it cannot", async () => {
       r = await fetch(base + "/healthz");
       assert.equal(r.status, 503);
       assert.equal((await r.json()).data, "not_writable");
+      await new Promise((r) => setTimeout(r, 30));
+      assert.ok(lines.some((l) => l.level === "error" && l.status === 503), "a 503 is logged at error");
     } finally {
       chmodSync(dir, 0o700);
     }
@@ -53,6 +55,7 @@ test("healthz writes to the data directory; 503 when it cannot", async () => {
 });
 
 test("anything else is 404, a write is 405; requests are logged at debug only, with no path", async () => {
+  lines.length = 0;
   for (const p of ["/.env", "/api/polls", "/server/app.js", "/web/index.html"]) assert.equal((await fetch(base + p)).status, 404, p);
   assert.equal((await fetch(base + "/", { method: "POST" })).status, 405);
   assert.equal((await fetch(base + "/healthz", { method: "DELETE" })).status, 405);
