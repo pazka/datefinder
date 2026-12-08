@@ -26,15 +26,16 @@ await check("health, data volume written", async () => {
 await check("page with CSP and noindex", async () => {
   const r = await get("/");
   const t = await r.text();
-  must(r.status === 200 && /datefinder/.test(t), `page ${r.status}`);
-  must(/default-src 'self'/.test(r.headers.get("content-security-policy") || ""), "no CSP");
+  must(r.status === 200 && t.includes("<title>datefinder</title>"), `page ${r.status}`);
+  const csp = r.headers.get("content-security-policy") || "";
+  must(/default-src 'self'/.test(csp) && !csp.includes("unsafe-inline"), "no strict CSP");
   must(r.headers.get("x-robots-tag") === "noindex, nofollow", "not noindex");
 });
 await check("404 for anything else, no dotfile", async () => {
   for (const p of ["/.env", "/api/polls", "/server/app.js"]) must((await get(p)).status === 404, `${p} not 404`);
 });
 await check("405 for a write", async () => {
-  must((await get("/", { method: "POST" })).status === 405, "POST / not 405");
+  for (const method of ["POST", "DELETE"]) must((await get("/", { method })).status === 405, `${method} / not 405`);
 });
 for (const [name, ok, why] of checks) console.log(`${ok ? "ok  " : "FAIL"} ${name}${why ? `: ${why}` : ""}`);
 const failed = checks.filter((c) => !c[1]).length;

@@ -21,6 +21,15 @@ export const SECURITY_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow",
 };
 
+/** Requests slower than this are logged at warn (hosh-management AGENTS.md section 11). */
+export const SLOW_MS = 1000;
+
+/** The request id: the caller's `X-Request-Id` when it is a plain token, else a new one. */
+export function requestId(header) {
+  const v = Array.isArray(header) ? header[0] : header;
+  return typeof v === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(v) ? v : randomUUID();
+}
+
 const FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/robots.txt": ["robots.txt", "text/plain; charset=utf-8"],
@@ -40,10 +49,11 @@ export function dataWritable(dataDir) {
   }
 }
 
-export function createApp({ staticDir, dataDir, log }) {
+export function createApp({ staticDir, dataDir, log, now = () => performance.now() }) {
   const files = new Map(Object.entries(FILES).map(([path, [file, type]]) => [path, { body: readFileSync(join(staticDir, file)), type }]));
   return function handle(req, res) {
-    const reqId = randomUUID();
+    const start = now();
+    const reqId = requestId(req.headers["x-request-id"]);
     let route = "(other)";
     res.setHeader("X-Request-Id", reqId);
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
@@ -52,8 +62,10 @@ export function createApp({ staticDir, dataDir, log }) {
       res.end(req.method === "HEAD" ? undefined : typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
     };
     res.on("close", () => {
-      const fields = { req_id: reqId, method: req.method, route, status: res.statusCode };
+      const durMs = Math.round(now() - start);
+      const fields = { req_id: reqId, method: req.method, route, status: res.statusCode, dur_ms: durMs };
       if (res.statusCode >= 500) log.error("http", "server error", fields);
+      else if (durMs > SLOW_MS) log.warn("http", "slow request", fields);
       else log.debug("http", "request", fields);
     });
     try {

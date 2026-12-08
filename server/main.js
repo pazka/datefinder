@@ -6,6 +6,8 @@ import { createApp, dataWritable } from "./app.js";
 import { createLogger, errField } from "./log.js";
 
 const env = process.env;
+/** Every setting this server reads; the startup line lists the ones that are set (names, never values). */
+const CONFIG_NAMES = ["APP_PORT", "APP_HOST", "APP_DATA_DIR", "APP_STATIC_DIR", "APP_LOG_LEVEL", "LOG_LEVEL", "APP_VERSION"];
 const version = env.APP_VERSION || "dev";
 const log = createLogger(env.APP_LOG_LEVEL || env.LOG_LEVEL || "info", process.stdout, { version });
 const port = Number(env.APP_PORT || 8000);
@@ -25,7 +27,13 @@ try {
 }
 const server = createServer(app);
 server.listen(port, env.APP_HOST || "0.0.0.0", () => {
-  log.info("startup", "listening", { port, data_dir: dataDir, data_dir_writable: true, stage: "bootstrap" });
+  log.info("startup", "listening", {
+    port,
+    data_dir: dataDir,
+    data_dir_writable: true,
+    stage: "bootstrap",
+    config: CONFIG_NAMES.filter((n) => env[n] !== undefined && env[n] !== ""),
+  });
 });
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, () => {
