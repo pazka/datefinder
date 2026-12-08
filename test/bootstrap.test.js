@@ -68,21 +68,30 @@ test("the page, with the security headers", async () => {
 });
 
 test("healthz writes to the data directory; 503 when it cannot", async () => {
-  let r = await fetch(base + "/healthz");
+  lines.length = 0;
+  let r = await fetch(base + "/healthz?token=secret-ok");
+  assert.equal(r.status, 200);
+  await new Promise((res) => setTimeout(res, 30));
+  assert.deepEqual(lines.map((l) => [l.level, l.route]), [["debug", "/healthz"]]);
+  assert.ok(!JSON.stringify(lines).includes("secret"), "the query string of /healthz reached the log");
+  r = await fetch(base + "/healthz");
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { status: "ok", data: "ok", stage: "bootstrap" });
   if (process.getuid?.() !== 0) {
     chmodSync(dir, 0o500);
     try {
-      r = await fetch(base + "/healthz");
+      lines.length = 0;
+      // a query string on /healthz: the error line (written even at info) still logs the route alone
+      r = await fetch(base + "/healthz?token=secret-h");
       assert.equal(r.status, 503);
-      assert.equal((await r.json()).data, "not_writable");
+      assert.deepEqual(await r.json(), { status: "error", data: "not_writable", stage: "bootstrap" });
       await new Promise((r) => setTimeout(r, 30));
       const err = lines.find((l) => l.level === "error" && l.status === 503);
       assert.ok(err, "a 503 is logged at error");
       checkFormat(err);
       assert.equal(err.event, "http");
       assert.equal(err.route, "/healthz");
+      assert.ok(!JSON.stringify(lines).includes("secret"), "the query string of /healthz reached the log");
       assert.equal(err.method, "GET");
       assert.equal(typeof err.dur_ms, "number");
       assert.match(err.req_id, /^[0-9a-f-]{36}$/);
