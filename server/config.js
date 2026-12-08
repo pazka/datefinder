@@ -15,7 +15,7 @@ function positive(env, name, fallback) {
 export const CONFIG_NAMES = [
   "APP_PORT", "APP_HOST", "APP_DATA_DIR", "APP_STATIC_DIR", "APP_LOG_LEVEL", "LOG_LEVEL", "APP_VERSION",
   "APP_TRUSTED_PROXIES", "APP_BASE_URL", "APP_POLLS_PER_IP", "APP_MAX_LIVE_POLLS", "APP_MAX_DB_MB",
-  "APP_WRITES_PER_MIN", "APP_READS_PER_MIN", "APP_SSE_PER_IP", "APP_SSE_PER_POLL", "APP_SSE_TOTAL",
+  "APP_WRITES_PER_MIN", "APP_READS_PER_MIN", "APP_SSE_PER_IP", "APP_SSE_PER_POLL", "APP_SSE_TOTAL", "APP_PURGE_EVERY_S",
 ];
 
 export function configNamesSet(env = process.env) {
@@ -41,5 +41,7 @@ export function loadConfig(env = process.env) {
     ssePerIp: positive(env, "APP_SSE_PER_IP", 4),
     ssePerPoll: positive(env, "APP_SSE_PER_POLL", 100),
     sseTotal: positive(env, "APP_SSE_TOTAL", 500),
+    // BRIEF D10: how often the cleanup runs (it also runs at start)
+    purgeEveryMs: positive(env, "APP_PURGE_EVERY_S", 3600) * 1000,
   };
 }

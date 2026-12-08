@@ -171,11 +171,24 @@ test("settings: anyone edits; days leaving the range are hidden, not deleted; pr
   // parts -> whole day keeps the worst part
   await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 4, slots: ["2027-03-02:e"] });
   await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 2, slots: ["2027-03-03:d"] });
-  s.store.db.exec("DELETE FROM cells WHERE slot NOT LIKE '%:%'"); // forget the old whole-day answers
+  // the old whole-day answers (all Yes) must not win over what was painted since
   await s.call("PATCH", `/api/polls/${id}`, { precision: "day" });
   assert.equal((await s.call("GET", `/api/polls/${id}`)).json.people[0].answers, "142");
+  // and back: the parts get the day's current status, not the parts stored before
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, slots: ["2027-03-02"] });
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 0, slots: ["2027-03-03"] });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "half", parts: "de" });
+  assert.equal((await s.call("GET", `/api/polls/${id}`)).json.people[0].answers, "111100");
+  // a day whose parts are all blank becomes blank
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 0, slots: ["2027-03-01:d", "2027-03-01:e"] });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "day" });
+  assert.equal((await s.call("GET", `/api/polls/${id}`)).json.people[0].answers, "010");
+  // changing which parts a parts poll has converts nothing
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "half", parts: "de" });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "quarter", parts: "maen" });
+  assert.equal((await s.call("GET", `/api/polls/${id}`)).json.people[0].answers.length, 12);
   assert.equal((await s.call("PATCH", `/api/polls/${id}`, { weekdays: "0000000" })).json.field, "weekdays");
-  assert.equal(s.store.changes(id).filter((c) => c.kind === "settings").length, 4);
+  assert.equal(s.store.changes(id).filter((c) => c.kind === "settings").length, 8);
 });
 
 test("every saved change moves the version and the expiry date", async () => {
@@ -228,6 +241,36 @@ test("global caps: past the live-poll cap or the database size, creation stops a
     assert.equal((await u.call("GET", "/healthz")).json.db_full, true);
   } finally {
     await u.close();
+  }
+});
+
+test("rate limit: reads per address per minute", async () => {
+  const t = await start({ env: { APP_READS_PER_MIN: "3" } });
+  try {
+    const id = (await t.call("POST", "/api/polls", poll(), { as: "198.51.100.25" })).json.id;
+    const as = "198.51.100.26";
+    const codes = [];
+    for (let i = 0; i < 4; i++) codes.push((await t.call("GET", `/api/polls/${id}`, undefined, { as })).status);
+    assert.deepEqual(codes, [200, 200, 200, 429]);
+    assert.equal((await t.call("GET", `/api/polls/${id}`, undefined, { as: "198.51.100.27" })).status, 200);
+    assert.ok(t.lines.some((l) => l.event === "rate_limited"));
+  } finally {
+    await t.close();
+  }
+});
+
+test("past the database size, nobody new can be added (an existing name still answers)", async () => {
+  const t = await start({ env: { APP_MAX_DB_MB: "1" } });
+  try {
+    const id = (await t.call("POST", "/api/polls", poll(), { as: "198.51.100.28" })).json.id;
+    assert.equal((await t.call("POST", `/api/polls/${id}/people`, { name: "Ana" })).status, 201);
+    t.store.db.exec("CREATE TABLE filler (x BLOB); INSERT INTO filler VALUES (zeroblob(1100000));");
+    const r = await t.call("POST", `/api/polls/${id}/people`, { name: "Bo" });
+    assert.equal(r.status, 503);
+    assert.equal(r.json.error, "capacity");
+    assert.equal((await t.call("POST", `/api/polls/${id}/people`, { name: "ana" })).status, 200);
+  } finally {
+    await t.close();
   }
 });
 
@@ -303,6 +346,33 @@ test("live updates: limits per address, then 429 (the page falls back to polling
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(t.hub.count, 0);
   } finally {
+    await t.close();
+  }
+});
+
+test("live updates: limits per poll and in total", async () => {
+  const t = await start({ env: { APP_SSE_PER_POLL: "2", APP_SSE_TOTAL: "3" } });
+  const open = [];
+  const listen = async (id, ip) => {
+    const ctl = new AbortController();
+    const res = await fetch(`${t.base}/api/polls/${id}/events`, { headers: { "X-Forwarded-For": ip }, signal: ctl.signal });
+    if (res.status === 200) open.push(ctl);
+    else await res.body?.cancel();
+    return res.status;
+  };
+  try {
+    const a = (await t.call("POST", "/api/polls", poll(), { as: "198.51.100.40" })).json.id;
+    const b = (await t.call("POST", "/api/polls", poll(), { as: "198.51.100.41" })).json.id;
+    const c = (await t.call("POST", "/api/polls", poll(), { as: "198.51.100.42" })).json.id;
+    assert.equal(await listen(a, "198.51.100.50"), 200);
+    assert.equal(await listen(a, "198.51.100.51"), 200);
+    assert.equal(await listen(a, "198.51.100.52"), 429, "a third page on the same poll");
+    assert.equal(await listen(b, "198.51.100.53"), 200);
+    assert.equal(t.hub.count, 3);
+    assert.equal(await listen(c, "198.51.100.54"), 429, "past the total");
+    assert.ok(t.lines.some((l) => l.event === "sse_refused"));
+  } finally {
+    open.forEach((x) => x.abort());
     await t.close();
   }
 });

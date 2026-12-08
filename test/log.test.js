@@ -69,7 +69,7 @@ test("log: levels filter; an error line carries err with the raw URL hidden", ()
 test("the server's startup, purge and shutdown lines; nothing about who or which poll", async () => {
   const dir = await mkdtemp(join(tmpdir(), "datefinder-log-"));
   const port = await freePort();
-  const p = run({ APP_PORT: String(port), APP_HOST: "127.0.0.1", APP_DATA_DIR: dir, APP_VERSION: "v1.2.3", LOG_LEVEL: "debug" });
+  const p = run({ APP_PORT: String(port), APP_HOST: "127.0.0.1", APP_DATA_DIR: dir, APP_VERSION: "v1.2.3", LOG_LEVEL: "debug", APP_PURGE_EVERY_S: "1" });
   try {
     assert.ok(await p.until((l) => l.event === "startup"), "no startup line");
     const startup = p.lines.find((l) => l.event === "startup");
@@ -82,6 +82,8 @@ test("the server's startup, purge and shutdown lines; nothing about who or which
     const purge = p.lines.find((l) => l.event === "purge_done");
     assert.equal(typeof purge.dur_ms, "number");
     assert.equal(purge.polls_deleted, 0);
+    // the cleanup runs again on its timer, not only at start
+    assert.ok(await p.until(() => p.lines.filter((l) => l.event === "purge_done").length >= 2, 4000), "the cleanup did not run again");
 
     const base = `http://127.0.0.1:${port}`;
     const headers = { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.77" };

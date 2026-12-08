@@ -95,6 +95,7 @@ export class Store {
       updatePerson: q("UPDATE people SET name = ?, name_key = ?, travel = ? WHERE id = ?"),
       deletePerson: q("DELETE FROM people WHERE id = ?"),
       cell: q("SELECT status FROM cells WHERE person_id = ? AND slot = ?"),
+      delCell: q("DELETE FROM cells WHERE person_id = ? AND slot = ?"),
       setCell: q("INSERT INTO cells (person_id, slot, status) VALUES (?, ?, ?) ON CONFLICT (person_id, slot) DO UPDATE SET status = excluded.status"),
       clearCell: q("DELETE FROM cells WHERE person_id = ? AND slot = ?"),
       log: q("INSERT INTO changes (poll_id, at, kind, data) VALUES (?, ?, ?, ?)"),
@@ -232,32 +233,45 @@ export class Store {
   }
 
   /**
-   * Precision change with answers (BRIEF D21): parts → whole day keeps the worst part of each day;
-   * whole day → parts copies the day's status into each part. The old cells stay stored.
+   * Precision change with answers (BRIEF D21): parts → whole day keeps the worst answered part of each
+   * day; whole day → parts copies the day's status into each part. The answers of the precision being
+   * left stay stored (hidden), but the precision being entered is always rebuilt from the current
+   * answers, so cells kept from an earlier conversion never come back. Changing which parts a parts
+   * poll has converts nothing (a part keeps its letter).
    */
   convertParts(pollId, before, after, now) {
-    if (before.precision === after.precision && before.parts === after.parts) return;
-    const people = this.sql.people.all(pollId);
+    const toDay = before.precision !== "day" && after.precision === "day";
+    const toParts = before.precision === "day" && after.precision !== "day";
+    if (!toDay && !toParts) return;
     const order = [0, 0, 1, 2, 4]; // badness of blank, yes, maybe, if needed, no (blank parts are skipped)
-    for (const p of people) {
+    for (const p of this.sql.people.all(pollId)) {
       const cells = new Map(this.sql.personCells.all(p.id).map((c) => [c.slot, Number(c.status)]));
-      const writes = new Map();
-      if (after.precision === "day") {
-        const worst = new Map();
+      const target = new Map(); // slot -> status (0 = blank: the cell is removed)
+      if (toDay) {
         for (const [slot, v] of cells) {
           const [d, part] = slot.split(":");
-          if (!part || !before.parts.includes(part)) continue;
-          if (!worst.has(d) || order[v] > order[worst.get(d)]) worst.set(d, v);
+          if (!part) {
+            if (!target.has(d)) target.set(d, 0);
+            continue;
+          }
+          if (!before.parts.includes(part)) continue;
+          const cur = target.get(d) ?? 0;
+          if (cur === 0 || order[v] > order[cur]) target.set(d, v);
         }
-        for (const [d, v] of worst) if (!cells.has(d)) writes.set(d, v);
       } else {
         for (const [slot, v] of cells) {
           const [d, part] = slot.split(":");
-          if (part) continue; // only whole-day answers are copied into the parts
-          for (const q of after.parts) if (!cells.has(`${d}:${q}`)) writes.set(`${d}:${q}`, v);
+          for (const q of after.parts) {
+            const key = `${d}:${q}`;
+            if (!part) target.set(key, v);
+            else if (!target.has(key)) target.set(key, 0);
+          }
         }
       }
-      for (const [slot, v] of writes) this.sql.setCell.run(p.id, slot, v);
+      for (const [slot, v] of target) {
+        if (v) this.sql.setCell.run(p.id, slot, v);
+        else this.sql.delCell.run(p.id, slot);
+      }
     }
   }
 

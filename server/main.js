@@ -46,7 +46,7 @@ const reads = new RateLimiter(config.readsPerMin);
 const writes = new RateLimiter(config.writesPerMin);
 const hub = new Hub({ perIp: config.ssePerIp, perPoll: config.ssePerPoll, total: config.sseTotal });
 
-/** Daily cleanup (BRIEF D10): runs at start and every hour; one line at start and one at end. */
+/** Cleanup (BRIEF D10): runs at start and every APP_PURGE_EVERY_S (1 hour); one line at start and one at end. */
 function purge() {
   const started = Date.now();
   log.info("purge_start", "deleting polls without a change for 60 days");
@@ -59,7 +59,7 @@ function purge() {
 }
 purge();
 const timers = [
-  setInterval(purge, 3600_000),
+  setInterval(purge, config.purgeEveryMs),
   setInterval(() => {
     reads.sweep();
     writes.sweep();
