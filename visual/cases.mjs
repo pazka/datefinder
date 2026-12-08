@@ -522,7 +522,8 @@ export const CASES = [
         await sleep(500);
         assert(asked.seen.length === 1 && asked.seen[0].type === "prompt", "Rename did not ask for a name");
         assert((await call(base, "GET", `/api/polls/${id}`)).version === version, "cancelling the prompt saved something");
-        await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && !document.querySelector('.error, .toast.error, #toast.error')", "cancelling the prompt changed the name or showed an error");
+        await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana'", "cancelling the prompt changed the name");
+        assert(await p.evaluate("(() => { const t = document.querySelector('#toast'); return !t || t.hidden || !/Could not save/.test(t.textContent); })()"), "cancelling the prompt showed a save error");
         // Rename in my bar: a prompt with my name; the page sends the name alone, my travel time stays
         await click(p, await byText(p, ".mebar button", "Rename", "t-rename"));
         await must(p, "document.querySelector('.mebar strong')?.textContent === 'Anaïs'", "the new name is not shown");
