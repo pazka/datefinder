@@ -1,5 +1,6 @@
-// The post-deploy smoke (server/smoke.js, POST_DEPLOY): its page check holds the checks DEPLOY.md §3a gives for
-// every release, and fails on a server that breaks any one of them (hosh-deploy then rolls back).
+// The post-deploy smoke (server/smoke.js, POST_DEPLOY): its health and page checks hold the checks DEPLOY.md §3a gives
+// for every release (plus the database, the page file and the app's script and style), and each fails on a server that
+// breaks any one rule it checks (hosh-deploy then rolls back).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
@@ -54,7 +55,9 @@ test("smoke: the health and page checks fail on a server that breaks any one of 
   const HEALTH = "healthz: ok, database reachable, page present";
   const good = {
     health: 200,
+    body: { status: "ok", db: "ok", index: true },
     page: 200,
+    type: "text/html; charset=utf-8",
     csp: CSP,
     robots: "noindex, nofollow",
     html: '<!doctype html><title>datefinder</title><script type="module" src="/js/app.js"></script><link rel="stylesheet" href="/css/app.css">',
@@ -68,14 +71,20 @@ test("smoke: the health and page checks fail on a server that breaks any one of 
     ["a weaker X-Robots-Tag", { ...good, robots: "noindex" }, "ok", "FAIL"],
     ["the page answers 500", { ...good, page: 500 }, "ok", "FAIL"],
     ["/healthz answers 503 with an ok body", { ...good, health: 503 }, "FAIL", "ok"],
+    ["/healthz says status error", { ...good, body: { ...good.body, status: "error" } }, "FAIL", "ok"],
+    ["/healthz says the database is unreachable", { ...good, body: { ...good.body, db: "unreachable" } }, "FAIL", "ok"],
+    ["/healthz says the page is missing", { ...good, body: { ...good.body, index: false } }, "FAIL", "ok"],
+    ["the page is not HTML", { ...good, type: "text/plain; charset=utf-8" }, "ok", "FAIL"],
+    ["the page does not load the script", { ...good, html: good.html.replace(' src="/js/app.js"', "") }, "ok", "FAIL"],
+    ["the page does not load the style", { ...good, html: good.html.replace(' href="/css/app.css"', "") }, "ok", "FAIL"],
   ];
   for (const [what, v, health, page] of cases) {
     const fake = createServer((req, res) => {
       if (req.url === "/healthz") {
         res.writeHead(v.health, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ status: "ok", db: "ok", index: true }));
+        return res.end(JSON.stringify(v.body));
       }
-      const headers = { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": v.robots };
+      const headers = { "Content-Type": v.type, "X-Robots-Tag": v.robots };
       if (v.csp) headers["Content-Security-Policy"] = v.csp;
       res.writeHead(req.url === "/" ? v.page : 404, headers);
       res.end(v.html);
