@@ -2,7 +2,7 @@
 
 Find the date that works for a group: everyone marks the days they are **Available**, **Maybe**,
 **If needed** or **No** on a calendar, and the page ranks the best dates. Made for phones first.
-Live at **https://datefinder.hosh.it** (once v0.1.0 is installed on the hosh.it box).
+Live at **https://datefinder.hosh.it**.
 
 - **No account.** Whoever has the poll link can answer, add people and edit the poll.
 - **Creator guide**: a moment (parts of a day), one day, a weekend or several days. Travel time can be planned for everyone, and each person can change their own.
