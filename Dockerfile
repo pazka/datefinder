@@ -14,7 +14,7 @@ COPY test ./test
 RUN node --test "test/*.test.js" && node scripts/precompress.mjs /src/web \
  && mkdir -p /out/data && chown 10001:10001 /out/data && chmod 700 /out/data
 
-FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba041fb63ed778add6d65a48a09dcdf6005a271b2c
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="datefinder" \
