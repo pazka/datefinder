@@ -1,14 +1,117 @@
-# Testing datefinder (bootstrap stage)
+# Testing datefinder
 
-`main` serves a placeholder until the app's first full release (see `DEPLOY.md`, "Stage: bootstrap").
+Three layers, all run in CI on every PR (`.github/workflows/ci.yml`). A red layer blocks the image.
 
-| Layer | How | What |
+| Layer | Command | Proves |
 |---|---|---|
-| Unit | `node --test "test/*.test.js"` (also in the Dockerfile build) | the page and its security headers; `/healthz` writes to the data directory and answers 503 when it cannot; 404 for anything else, 405 for a write; request logs at debug only, with no path; every security header by value; `X-Request-Id` kept or replaced, `dur_ms`, slow requests (> 1 s) at warn; the logged route never holds the query string; an unparsable URL is 400 `bad_url`; an unexpected error is 500 with `request_failed` and the URL hidden; the real `server/main.js` process: `startup` line (format, version, port, config names only), `shutdown` on SIGTERM, `startup_failed` + exit 1 for an unwritable volume or a missing page (`test/log.test.js`) |
-| Container smoke | `server/smoke.js` (POST_DEPLOY) | health with the volume written, page with CSP and noindex, 404s (no dotfile), 405 |
-| CI | `.github/workflows/ci.yml` | tests, Node guard, Trivy CRITICAL gate, the image run hardened as on the box (uid 10001, read-only, no caps) with a restart on the same volume, visual |
-| Visual | `visual/run.sh <image>` | the use cases below at 1400, 1024 and 390 px against `visual/baseline/` |
+| Unit | `node --test "test/*.test.js"` | ranking and dates (`web/js/model.js`), the API, limits, cleanup, live updates, logs |
+| Container | CI job `image` | Trivy gate, patched Node, hardened container on a volume, `server/smoke.js` capability checks, restart keeps the data |
+| Visual | `bash visual/run.sh <image>` | every use case below in a real Chrome, at 3 widths, against baselines |
+
+There is no third-party dependency, so there is nothing to install: `node` 26 is enough (`node:sqlite`
+is built in). On the owner's laptop, run the tests inside the pinned Node image
+(`docker run --rm -v "$PWD:/src" -w /src node:26.13.1-trixie-slim node --test "test/*.test.js"`).
+The Dockerfile also runs them in its build stage.
+
+## Unit tests (`test/`)
+- `model.test.js`: the pure module shared by the page and the server.
+  - Dates are plain calendar dates. The settings check covers every field (kind, length, precision, parts, range, weekdays, travel), and text is cleaned of control and bidi characters. "Long weekends too" is kept on a weekend poll (3 days) and dropped on every other kind.
+  - Slots only fall on the allowed weekdays. Answers round-trip through their compact string, and quick fills and strokes only reach the poll's own slots.
+  - Ranking puts the fewest No first, then score, then fewest blanks, then the earliest date. A window counts as each person's worst day or part (wherever the worst part is in the day). Only several-day polls get a stretch, up to 3 days on each side.
+  - Travel: an answer on a day or part the range no longer covers (hidden by an edit) never counts, for a whole travel day or half a day with parts. With a whole day, a No on the day before or after makes the person a No, and each window names the people its travel day turns into a No. With half a day, the last or first part counts, or else the neighbour day at half weight.
+  - With several days, it shows how far the best window stretches and who drops out. The windows in the recap never overlap, and moments rank single parts of a day.
+  - Heat gives counts and a score per slot.
+  - Suggested dates (D26): around a date ± the flexibility, stretched by the event's length, never before today, at least length + 1 week, always a valid range.
+- `server.test.js`: the API through a real HTTP server.
+  - Creation: the guide's settings are accepted, and anything else gets 400 with the field named. Each field's own check is tried with a bad value, on creation and on edit (never a 500, nothing stored or recorded).
+  - Quota and address: 5 polls per address over a rolling 2 months, counted at creation (deleting does not give one back). IPv6 counts per /64, and `X-Forwarded-For` is trusted only from the proxies.
+  - Bodies are JSON only, at most 16 KB, and bad JSON is refused. The 16 KB also stops a streamed body sent without a length: nothing past it is read or stored.
+  - People: a name is unique whatever its case, so picking it again means "this is me". There are at most 60 people, rename and remove work, and removing someone keeps their whole line in the change record. A name and a travel time are checked on add and on edit; a rename sends the name alone and keeps the travel time; an edit that changes nothing moves no version and tells no page.
+  - A read or write on a poll that does not exist gets 404 `poll_not_found`.
+  - Painting: strokes, the period fill, "only blank days", and slots outside the poll are refused. A quick fill with a bad date or weekday mask paints nothing.
+  - Settings: anyone can edit them. Days leaving the range are hidden, not deleted. Parts to whole day keeps the worst part, and whole day to parts copies the day; back and forth, answers painted since always win over those kept from an earlier conversion. Every answer a conversion overwrites or removes is kept in the settings change (`replaced`, Q39); changing which parts a parts poll has converts nothing, and a part unticked in Edit poll (its answers hidden) does not count when going to whole days.
+  - Every saved change moves the version and the expiry date. A poll without a change for 60 days is deleted with everything in it.
+  - Global caps: past the live-poll cap or the database size, creation gets 503.
+  - Rate limits per address and per minute (reads and writes): exactly the limit is allowed, then one more per 60/limit seconds.
+  - Limits (D10c) at their exact value are accepted: 2 and 21 days, a 100-character title, 2000-character description, 40-character name, 366 days, a stroke of 600 slots.
+  - Past the database size, nobody new can be added to a poll (an existing name still answers).
+  - Live updates (Server-Sent Events): a page hears every change of its poll and only of its poll. The limits per address, per poll and in total are each enforced (429, logged), and closing a channel frees exactly one place for its address.
+  - Pages: the CSP has no inline code, the robots header is noindex, unknown files get 404, unknown methods get 405 (an API route asked with another method too, and `/healthz`).
+  - Every answer (pages, API, refusals, static files, `/healthz`) carries each security header by its literal value, and the CSP is exactly the server's, without `unsafe-inline` or `unsafe-eval`. `robots.txt` is `text/plain`, the icon `image/svg+xml` with `nosniff`. `GET //` answers 400 `bad_url`.
+  - The request id (AGENTS.md §11): a valid `X-Request-Id` of the caller (1 to 128 safe characters, the first of several) is kept, returned and logged; anything else is replaced by a UUID.
+  - An unexpected error answers 500 `internal` and writes one `error` line with the route and the error, with the URL and the poll id hidden.
+- `log.test.js`: the JSON log lines (startup with exactly the config names that are set, never a value; the caller's request id on its request line; shutdown, errors, purge at start and again on its timer). No poll id, name, address or query string ever reaches a log. A data directory that cannot be written gives one error line and exit 1.
+- `smoke.test.js`: the post-deploy smoke passes its page check on the real server, and fails it on a server whose CSP allows `unsafe-inline`, whose title is not `datefinder`, or whose `X-Robots-Tag` is weaker than `noindex, nofollow` (DEPLOY.md §3a).
+
+## Container smoke (`server/smoke.js`)
+`hosh-deploy` runs this argv after every deploy (`POST_DEPLOY`), and CI runs it in the hardened container:
+- health with the database answering;
+- the page: its title `datefinder`, a CSP without `unsafe-inline`, `X-Robots-Tag: noindex, nofollow` exactly (DEPLOY.md §3a), and the scripts and style it loads;
+- a creation refused for a missing title (so the API and its checks run, without using the quota);
+- 404 for an unknown poll and its events, no dotfile, 405 for a write on a page;
+- a database write that is rolled back.
+
+CI also creates a poll, a person and an answer, restarts the container on the same volume and fails unless all three are still there.
+
+## Visual use cases
+Harness: `visual/`.
+- `run.sh` starts the image hardened, with a fresh volume. It raises the address quota and the rate limits for the harness only, because every case comes from the same address.
+- `shoot.mjs` drives the runner's Chrome over the DevTools protocol, with Node built-ins only. `cdp.mjs` answers the page's `prompt`/`confirm` dialogs, grants the clipboard permission and can hold or refuse requests (`Fetch`).
+- `cases.mjs` holds the cases. Each one seeds its own poll through the API with fixed 2027 dates and pins "today" on the page (`localStorage df.today = 2027-01-04`).
+
+Every case runs in a fresh browser profile at **1400, 1024 and 390 px**. Desktops use the mouse; the 390 px phone uses **real touch events**. Each case checks what it did, read back from the server, before the shot is taken. The expiry line and the quota line are masked because they depend on the real date.
+
+Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made them. Locally, `VISUAL_ONLY=P4,G7` runs only some cases. A wanted visual change is announced in the PR, which updates the baselines (`bash visual/run.sh <image> --update`, or from the CI log with `node visual/from-log.mjs`).
 
 | Id | Use case | How it is reached | Also checked |
 |---|---|---|---|
-| B1-placeholder | the placeholder page (light and dark) | open `/` | title and "coming very soon" |
+| H1-home | home page (light and dark) | open `/` | |
+| H2-home-french | the app in French | the language button | page in French, choice remembered |
+| H3-my-polls | my polls on this device | open two polls, then `/`; open one from the list; × on the other | both listed, last seen first; the link opens the poll; × forgets it on this device only (the poll stays on the server) |
+| N1-guide-kind | creator guide, first step: what kind of event | "Create a poll" | |
+| N2-guide-when | dates and length for "several days" | pick Several days, + | 3 days by default, + adds one |
+| N3-guide-travel | travel question for a weekend | pick Weekend, Next, Back, Next, Whole day | Back returns to the dates and Next comes back; starts on half a day, the choice changes |
+| N4-guide-title-missing | creating without a title | pick A moment, Next, Create | a moment offers 4 parts and skips travel; error shown, nothing created |
+| N5-guide-created | a poll created by the guide | A day, Change dates, dates, title, description, Create | "any time soon" suggests today → +3 months with the dates folded; the poll page opens with the deletion warning; settings stored as chosen |
+| N6-guide-around | suggested dates around a date (D26) | Several days, + +, Around a date 15 Jul 2027, give or take 2 weeks, −, Change dates, a hand-set end, +, −, 2 months, Create | the suggestion follows the date, the flexibility and the length; a hand-set date is kept until another choice, also through a length change; the stored range is the suggestion |
+| N7-guide-options | the guide's and Edit poll's settings | Weekend, Long weekends too, Change dates, Next month, Create; Several days, Day and evening, untick Evening, untick Sat and Sun, Create; Edit, 3 months, untick Wed, Whole days, Save | each poll read back from the server: `longWeekend: true` and a one-month range; `precision: half`, `parts: d`, `weekdays: 1111100`; after the edit a 3-month range from today, `weekdays: 1101100`, whole days |
+| P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people as Ana, then "change" next to my name | back to the 6 names; the page forgets who I was |
+| P2-new-person | a new person | type a name, add | fills at once; same name in another case = same person |
+| P3-me | my own calendar (light and dark) | open a poll, pick Ana in "Who are you?" | Ana's 84 days, brush on Available; the page remembers Ana; no new person is created |
+| P4-paint | filling by hand | tap with Maybe; horizontal drag with Available (its save's answer held 300 ms, then 1 s for a tap while Zed is added through the API; then a brush held down while Yann is added, so the live update of our own save comes first, as on a slow phone); tap a start + long-press an end with No; tap with the eraser; the announcement of our own save replayed AFTER its answer, then a newer one | each change read back from the server; a late announcement of our own save rebuilds nothing, a newer version is loaded; the page is not rebuilt again by its own save (a tap right after would lose its button), but a person added by someone else during the save shows up once it is answered; a person added while a finger holds a brush shows only after release, and the held tap still picks the brush; the period is drawn |
+| P5-fill-sheet | the fill sheet | If needed brush, Fill, Fill weekdays, Undo; Fill, ×; Fill | Monday to Friday only are filled, then undone; × closes the sheet and fills nothing; the sheet names the brush |
+| P6-quick-fill-undo | quick fills and undo | Fill all weekends (Available), Fill blank days (No), Undo | weekends filled; filled days kept, on the server and on screen at once; undo takes the blank fill back on the server and on screen |
+| P7-rename-remove | rename myself, remove someone | Rename then Cancel; Rename in my bar (prompt); Table, Emma, Remove this person (confirm) | Cancel sends nothing and shows no error; the prompt offers my name; the new name is saved alone (my travel time stays); the removal is confirmed first, naming Emma, and she is gone on the server and on the page |
+| P8-no-live | the live channel refused (D23) | `/events` answered 429; someone adds a person; I tap a day; someone adds another | nothing heard at first; our save's answer shows the poll moved on, so the page loads it at once; the next change shows within 35 s by the 30 s polling alone |
+| G1-everyone | the group's calendar (light and dark) | Everyone tab | best windows marked, 5 in the recap |
+| G2-day-detail | who is free on a day | tap a day in Everyone | names under each status, Farid in "not filled in" |
+| G3-window-detail | a window of the recap | tap the first chip | the sheet names the same window |
+| G4-table | the table (light and dark) | Table tab | 6 rows x 84 days |
+| G5-fill-as-other | acting for someone else | a name in the table, Fill as Chloé, tap a day | the sheet opens; this device fills as Chloé; the tap lands on Chloé's answers on the server |
+| G6-empty-poll | a poll nobody answered | open it | "No answers yet" |
+| G7-live | live update | another device saves a fill | the page updates without a reload |
+| G8-travel-no | a travel day that makes someone a No (D13) | tap the first window of a poll with a whole travel day | the detail says "Travel day is a No for Ana" |
+| G9-window-stretch | a best window that can last longer (D13) | 2 days wanted, both free 12–15 Jan; tap the first window | "Can stretch to 4 days for all 2 (Tue 12 Jan → Fri 15 Jan)", and who drops out on each side |
+| D1-parts | parts of the day (light and dark) | a moment poll: tap a day; Parts mode, tap the bottom band; then tap a start and long-press an end on the bottom band | a tap paints every part; Parts mode paints only the night; the period paints only the nights |
+| D2-parts-everyone | best moment with parts | Everyone tab | the best moment is an evening |
+| E1-edit | editing the poll | Edit, a title, Cancel; Edit, new title, Save | Cancel saves nothing and the form forgets the typed title; the new title is shown and saved; the form shows the poll |
+| E2-my-travel | my own travel time | the travel select in my bar | saved for that person |
+| E3-not-found | a poll that does not exist (expired or wrong link) | open a made-up id | the message |
+| E4-expiry-share | the 14-day warning, Copy the link | a poll far in the future, "today" pinned 50 days after its last change; Copy the link | the warning shows (the line itself stays masked: it holds the real date); the poll's address is in the clipboard, "Link copied" |
+
+These cases are also the tests of the page itself (`web/js/app.js` has no other test): each one
+fails on a wrong state before any picture is compared.
+
+Not covered yet:
+- the long press on a real phone (the touch events are emulated);
+- the share sheet of a phone (`navigator.clipboard` is used; when it fails, a prompt with the link is the fallback, not tested).
+- in the full-page shots at 1400 and 1024 px, the brush bar (fixed at the bottom of the window) is drawn over the last week of each month, so those days are never compared pixel by pixel. The page itself leaves 110 px under the bar, so a visitor scrolls past it. The functional checks still read those days back from the server.
+- a 500 after the answer's headers were already sent (the connection is then cut): no route can fail that late in a test.
+
+## Logs
+JSON lines on stdout (hosh-management AGENTS.md section 11): `ts`, `level`, `service` ("datefinder"),
+`version`, `event`, `msg`.
+- Lifecycle: one `startup` line (port, config names, counts) and one `shutdown` line. Each cleanup writes `purge_start` and `purge_done` (duration and how many polls were deleted).
+- At info: `poll_created` (kind only), `quota_reached`, `capacity_reached`, `rate_limited`, `sse_refused`; any 5xx at error.
+- Never logged: a poll id, a name, an address or a query string. Requests are not logged at info (2xx and 4xx at debug, a request over 1 s at warn), and `/healthz` and the event streams only at debug unless they fail (a 503 from `/healthz` is an error). Tested in `server.test.js`.
+- Level: `APP_LOG_LEVEL`, default `info`.
