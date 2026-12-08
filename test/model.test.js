@@ -1,0 +1,198 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  BLANK, IFNEEDED, MAYBE, NO, YES,
+  addDays, daysOf, decodeAnswers, defaultsFor, encodeAnswers, expandFill, heat, normalizeSettings,
+  personInWindow, rank, slotsOf, weekday, dayNumber, windowsOf, cleanText,
+} from "../web/js/model.js";
+
+const base = (over = {}) => normalizeSettings({ ...defaultsFor("day", "2027-03-01"), title: "T", ...over }).value;
+const person = (name, map, travel) => ({ name, travel, answers: new Map(Object.entries(map)) });
+
+test("dates are plain calendar dates: weekday and real-date checks", () => {
+  assert.equal(weekday(dayNumber("2027-03-01")), 0); // a Monday
+  assert.equal(weekday(dayNumber("2027-03-07")), 6); // a Sunday
+  assert.ok(Number.isNaN(dayNumber("2027-02-30")));
+  assert.ok(Number.isNaN(dayNumber("2027-3-1")));
+  assert.equal(addDays("2027-02-28", 1), "2027-03-01");
+});
+
+test("settings: validation of every field", () => {
+  const ok = normalizeSettings({ ...defaultsFor("days", "2027-03-01"), title: "  Trip  ", length: 4 });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.title, "Trip");
+  assert.equal(ok.value.length, 4);
+  const bad = (over, field) => {
+    const r = normalizeSettings({ ...defaultsFor("days", "2027-03-01"), title: "x", ...over });
+    assert.equal(r.ok, false, JSON.stringify(over));
+    assert.equal(r.field, field);
+  };
+  bad({ title: "" }, "title");
+  bad({ title: "x".repeat(101) }, "title");
+  bad({ description: "y".repeat(2001) }, "description");
+  bad({ start: "2027-02-30" }, "start");
+  bad({ end: "2027-02-01" }, "end");
+  bad({ end: "2028-03-02" }, "end"); // more than 366 days
+  bad({ weekdays: "0000000" }, "weekdays");
+  bad({ length: 1 }, "length");
+  bad({ length: 22 }, "length");
+  bad({ travel: "boat" }, "travel");
+  bad({ kind: "party" }, "kind");
+  bad({ precision: "quarter", parts: "mx" }, "parts");
+  // a moment never has travel; a weekend is always 2 days
+  assert.equal(normalizeSettings({ ...defaultsFor("moment"), title: "x", travel: "full" }).value.travel, "none");
+  assert.equal(normalizeSettings({ ...defaultsFor("weekend"), title: "x", length: 9 }).value.length, 2);
+  // parts are kept in the order of the day whatever order they were sent in
+  assert.equal(normalizeSettings({ ...defaultsFor("moment"), title: "x", parts: "nm" }).value.parts, "mn");
+});
+
+test("text is plain: control and bidi characters removed, lines kept in a description", () => {
+  assert.equal(cleanText("a\u0000b‮c", 10), "a bc");
+  assert.equal(cleanText("one\r\n\n\n\ntwo", 50, { multiline: true }), "one\n\ntwo");
+  assert.equal(cleanText(42, 10), null);
+});
+
+test("slots: allowed weekdays only, one per part when the poll has parts", () => {
+  const s = base({ start: "2027-03-01", end: "2027-03-07", weekdays: "0000011" });
+  assert.deepEqual(daysOf(s), ["2027-03-06", "2027-03-07"]);
+  const q = normalizeSettings({ ...defaultsFor("moment", "2027-03-01"), title: "x", end: "2027-03-01", parts: "ae" }).value;
+  assert.deepEqual(slotsOf(q), ["2027-03-01:a", "2027-03-01:e"]);
+});
+
+test("answers round-trip through their compact string", () => {
+  const slots = ["2027-03-01", "2027-03-02", "2027-03-03"];
+  const m = new Map([["2027-03-01", YES], ["2027-03-03", NO], ["2027-09-09", MAYBE]]);
+  const str = encodeAnswers(slots, m);
+  assert.equal(str, "104");
+  assert.deepEqual([...decodeAnswers(slots, str)], [["2027-03-01", YES], ["2027-03-03", NO]]);
+});
+
+test("quick fills and strokes expand to the poll's own slots only", () => {
+  const s = base({ start: "2027-03-01", end: "2027-03-14" });
+  const weekends = expandFill(s, { fill: { weekdays: "0000011" } });
+  assert.deepEqual(weekends, ["2027-03-06", "2027-03-07", "2027-03-13", "2027-03-14"]);
+  assert.deepEqual(expandFill(s, { fill: { from: "2027-03-03", to: "2027-03-01" } }), ["2027-03-01", "2027-03-02", "2027-03-03"]);
+  assert.deepEqual(expandFill(s, { slots: ["2027-03-02", "2026-01-01", "2027-03-02"] }), ["2027-03-02"]);
+  assert.equal(expandFill(s, { slots: [1] }), null);
+  assert.equal(expandFill(s, {}), null);
+  // a whole day of a poll with parts = all its enabled parts
+  const q = normalizeSettings({ ...defaultsFor("moment", "2027-03-01"), title: "x", end: "2027-03-02", parts: "ae" }).value;
+  assert.deepEqual(expandFill(q, { slots: ["2027-03-02"] }), ["2027-03-02:a", "2027-03-02:e"]);
+  assert.deepEqual(expandFill(q, { fill: { parts: "e" } }), ["2027-03-01:e", "2027-03-02:e"]);
+});
+
+test("windows: days, weekends (long ones on request) and runs of N days", () => {
+  const s = base({ start: "2027-03-01", end: "2027-03-14" });
+  assert.equal(windowsOf(s).length, 14);
+  const we = { ...s, kind: "weekend", length: 2 };
+  assert.deepEqual(windowsOf(we).map((w) => w.days[0]), ["2027-03-06", "2027-03-13"]);
+  assert.deepEqual(windowsOf({ ...we, longWeekend: true }).map((w) => w.days[0]),
+    ["2027-03-05", "2027-03-06", "2027-03-07", "2027-03-12", "2027-03-13", "2027-03-14"].slice(0, 5));
+  const days = { ...s, kind: "days", length: 3, weekdays: "1111100" };
+  // Mon-Fri only: runs of 3 cannot cross a weekend
+  assert.deepEqual(windowsOf(days).map((w) => w.days[0]), ["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-08", "2027-03-09", "2027-03-10"]);
+});
+
+test("ranking: fewest No first, then score, then fewest blanks; a No never hides a window", () => {
+  const s = base({ start: "2027-03-01", end: "2027-03-04" });
+  const people = [
+    person("Ana", { "2027-03-01": YES, "2027-03-02": YES, "2027-03-03": MAYBE, "2027-03-04": NO }),
+    person("Bo", { "2027-03-01": NO, "2027-03-02": IFNEEDED, "2027-03-03": YES, "2027-03-04": NO }),
+    person("Cy", { "2027-03-01": YES, "2027-03-03": YES, "2027-03-04": NO }),
+  ];
+  const r = rank(s, people);
+  assert.deepEqual(r.windows.map((w) => w.days[0]), ["2027-03-03", "2027-03-02", "2027-03-01", "2027-03-04"]);
+  const [first, second] = r.windows;
+  assert.equal(first.score, 2.6); // 0.6 + 1 + 1
+  assert.equal(second.blank, 1); // Cy did not fill the 2nd
+  assert.deepEqual(first.who[YES], ["Bo", "Cy"]);
+  assert.equal(r.windows[3].no, 3);
+  assert.equal(rank(s, []).windows.length, 0);
+});
+
+test("ranking: a window counts as its worst day per person; parts of a day too", () => {
+  const s = { ...base({ start: "2027-03-01", end: "2027-03-03" }), kind: "days", length: 2 };
+  const p = person("Ana", { "2027-03-01": YES, "2027-03-02": MAYBE, "2027-03-03": YES });
+  const allowed = new Set(daysOf(s));
+  assert.equal(personInWindow(s, { days: ["2027-03-01", "2027-03-02"] }, p, allowed).status, MAYBE);
+  const q = normalizeSettings({ ...defaultsFor("day", "2027-03-01"), title: "x", end: "2027-03-01", precision: "half", parts: "de" }).value;
+  const qa = new Set(daysOf(q));
+  assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES, "2027-03-01:e": NO }), qa).status, NO);
+  assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES }), qa).status, BLANK);
+  assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES, "2027-03-01:e": IFNEEDED }), qa).status, IFNEEDED);
+});
+
+test("travel, whole day: a No the day before or after makes the person a No; Maybe lowers the score", () => {
+  const s = { ...base({ start: "2027-03-01", end: "2027-03-05" }), kind: "days", length: 2, travel: "full" };
+  const allowed = new Set(daysOf(s));
+  const win = { days: ["2027-03-02", "2027-03-03"] };
+  const core = { "2027-03-02": YES, "2027-03-03": YES };
+  assert.deepEqual(personInWindow(s, win, person("a", { ...core, "2027-03-01": NO }), allowed), { status: NO, value: 0, travelNo: true });
+  assert.equal(personInWindow(s, win, person("a", { ...core, "2027-03-04": MAYBE }), allowed).value, 0.6);
+  // blanks around the window cost nothing; a person who travels "none" is not checked at all
+  assert.equal(personInWindow(s, win, person("a", core), allowed).value, 1);
+  assert.equal(personInWindow(s, win, person("a", { ...core, "2027-03-01": NO }, "none"), allowed).status, YES);
+});
+
+test("travel, half a day: neighbour parts with parts, half weight without", () => {
+  const s = { ...base({ start: "2027-03-01", end: "2027-03-05" }), kind: "days", length: 2, travel: "half" };
+  const allowed = new Set(daysOf(s));
+  const win = { days: ["2027-03-02", "2027-03-03"] };
+  const r = personInWindow(s, win, person("a", { "2027-03-02": YES, "2027-03-03": YES, "2027-03-01": NO }), allowed);
+  assert.deepEqual(r, { status: YES, value: 0.5, travelNo: false });
+  const q = { ...s, precision: "quarter", parts: "maen" };
+  const qa = new Set(daysOf(q));
+  const full = (d, v) => Object.fromEntries("maen".split("").map((p) => [`${d}:${p}`, v]));
+  const core = { ...full("2027-03-02", YES), ...full("2027-03-03", YES) };
+  // the evening before is not the night before: only the LAST enabled part counts
+  assert.equal(personInWindow(q, win, person("a", { ...core, "2027-03-01:e": NO }), qa).status, YES);
+  assert.equal(personInWindow(q, win, person("a", { ...core, "2027-03-01:n": NO }), qa).status, NO);
+  assert.equal(personInWindow(q, win, person("a", { ...core, "2027-03-04:m": MAYBE }), qa).value, 0.6);
+});
+
+test("several days: how far the best window stretches, and who drops out", () => {
+  const s = { ...base({ start: "2027-03-01", end: "2027-03-10" }), kind: "days", length: 2 };
+  const range = (from, to, v) => {
+    const o = {};
+    for (let d = from; d <= to; d = addDays(d, 1)) o[d] = v;
+    return o;
+  };
+  const people = [
+    person("Ana", range("2027-03-03", "2027-03-07", YES)),
+    person("Bo", { ...range("2027-03-04", "2027-03-07", YES), "2027-03-03": NO }),
+    person("Cy", range("2027-03-04", "2027-03-05", YES)),
+  ];
+  const [best] = rank(s, people).windows;
+  assert.deepEqual(best.days, ["2027-03-04", "2027-03-05"]);
+  // all three can make the 4th-5th; nobody else keeps everyone, so no longer stretch keeps all 3
+  assert.equal(best.extend.of, 3);
+  assert.equal(best.extend.best, null);
+  assert.deepEqual(best.extend.after.map((x) => x.kept), [2, 2, 0]);
+  assert.deepEqual(best.extend.before.map((x) => x.kept), [1, 0, 0]);
+  assert.deepEqual(best.extend.drop["2027-03-06"], ["Cy"]);
+  // without Cy, the window stretches to the 7th for both
+  const two = rank(s, people.slice(0, 2)).windows[0];
+  assert.deepEqual(two.extend.best, { from: "2027-03-04", to: "2027-03-07", length: 4, kept: 2, of: 2 });
+});
+
+test("the recap picks windows that do not overlap", () => {
+  const s = { ...base({ start: "2027-03-01", end: "2027-03-06" }), kind: "days", length: 2 };
+  const p = person("a", { "2027-03-01": YES, "2027-03-02": YES, "2027-03-03": YES, "2027-03-04": YES, "2027-03-05": YES, "2027-03-06": YES });
+  const w = rank(s, [p]).windows;
+  assert.deepEqual(w.map((x) => x.days.join(",")), ["2027-03-01,2027-03-02", "2027-03-03,2027-03-04", "2027-03-05,2027-03-06"]);
+});
+
+test("moments rank single parts of a day", () => {
+  const s = normalizeSettings({ ...defaultsFor("moment", "2027-03-01"), title: "x", end: "2027-03-02", parts: "ae" }).value;
+  const r = rank(s, [person("a", { "2027-03-02:e": YES, "2027-03-01:a": MAYBE }), person("b", { "2027-03-02:e": YES })]);
+  assert.equal(r.windows[0].slot, "2027-03-02:e");
+  assert.equal(r.windows[0].score, 2);
+});
+
+test("heat: counts per status and score per slot", () => {
+  const s = base({ start: "2027-03-01", end: "2027-03-02" });
+  const h = heat(s, [person("a", { "2027-03-01": YES }), person("b", { "2027-03-01": NO })]);
+  assert.deepEqual(h.get("2027-03-01"), { counts: [0, 1, 0, 0, 1], score: 0.5, people: 2 });
+  assert.deepEqual(h.get("2027-03-02").counts, [2, 0, 0, 0, 0]);
+});

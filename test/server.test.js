@@ -1,0 +1,330 @@
+// The API through real HTTP: what is saved is read back from the server, never from what was sent.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+
+import { EXPIRY_MS, Store } from "../server/store.js";
+import { addressKey, clientAddress, hashAddress, trustedProxies } from "../server/guard.js";
+import { poll, start } from "./helpers.js";
+
+let s;
+before(async () => {
+  s = await start();
+});
+after(() => s.close());
+
+let n = 0;
+const ip = () => `203.0.113.${++n}`;
+
+async function newPoll(over = {}, as = ip()) {
+  const r = await s.call("POST", "/api/polls", poll(over), { as });
+  assert.equal(r.status, 201, r.text);
+  return r.json.id;
+}
+
+test("create, then read back the poll as stored", async () => {
+  const as = ip();
+  const id = await newPoll({ title: "  Ski   trip " }, as);
+  assert.match(id, /^[A-Za-z0-9_-]{22}$/);
+  const r = await s.call("GET", `/api/polls/${id}`, undefined, { as });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.settings.title, "Ski trip");
+  assert.equal(r.json.settings.description, "Where: the Alps\nBring boots");
+  assert.equal(r.json.settings.length, 3);
+  assert.deepEqual(r.json.people, []);
+  assert.equal(r.json.expiresAt - r.json.updatedAt, EXPIRY_MS);
+  assert.equal((await s.call("GET", "/api/polls/AAAAAAAAAAAAAAAAAAAAAA")).status, 404);
+});
+
+test("5 polls per address over 2 months, then refused; another address is not affected", async () => {
+  const as = ip();
+  for (let i = 0; i < 5; i++) await newPoll({}, as);
+  const q = await s.call("GET", "/api/quota", undefined, { as });
+  assert.deepEqual([q.json.used, q.json.left, q.json.max], [5, 0, 5]);
+  assert.ok(q.json.nextAt > Date.now());
+  const r = await s.call("POST", "/api/polls", poll(), { as });
+  assert.equal(r.status, 429);
+  assert.equal(r.json.error, "quota_reached");
+  assert.equal((await s.call("POST", "/api/polls", poll(), { as: ip() })).status, 201);
+});
+
+test("the quota counts creations, not live polls: a deleted poll does not give the slot back", () => {
+  let now = Date.UTC(2027, 0, 1);
+  const st = new Store(":memory:", { pollsPerIp: 2, livePolls: 100, maxBytes: 1e9 });
+  st.createPoll(poll(), "a", now);
+  st.createPoll(poll(), "a", now + 1000);
+  st.db.exec("DELETE FROM polls");
+  assert.equal(st.quota("a", now + 2000).left, 0);
+  // 60 days later the oldest creation stops counting
+  now += EXPIRY_MS + 500;
+  assert.equal(st.quota("a", now).left, 1);
+  st.close();
+});
+
+test("an IPv6 address counts per /64; X-Forwarded-For only from a trusted proxy", () => {
+  assert.equal(addressKey("2001:db8:1:2:aaaa::1"), addressKey("2001:db8:1:2:ffff:1:2:3"));
+  assert.notEqual(addressKey("2001:db8:1:2::1"), addressKey("2001:db8:1:3::1"));
+  assert.equal(addressKey("2001:0db8:0001:0002::1"), "2001:db8:1:2::/64");
+  assert.equal(hashAddress("k", "2001:db8:1:2::1"), hashAddress("k", "2001:db8:1:2::9"));
+  const bl = trustedProxies("127.0.0.0/8,::1/128,172.16.0.0/12");
+  const req = (peer, xff) => ({ socket: { remoteAddress: peer }, headers: xff ? { "x-forwarded-for": xff } : {} });
+  assert.equal(clientAddress(req("172.18.0.1", "198.51.100.7"), bl), "198.51.100.7");
+  assert.equal(clientAddress(req("172.18.0.1", "1.1.1.1, 198.51.100.7, 127.0.0.1"), bl), "198.51.100.7");
+  assert.equal(clientAddress(req("198.51.100.9", "1.2.3.4"), bl), "198.51.100.9"); // not a proxy: header ignored
+  assert.equal(clientAddress(req("::ffff:172.18.0.1", "198.51.100.7"), bl), "198.51.100.7");
+});
+
+test("bodies: JSON only, 16 KB at most, validated field by field", async () => {
+  const as = ip();
+  let r = await s.call("POST", "/api/polls", undefined, { as, raw: "title=x", headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+  assert.equal(r.status, 415);
+  r = await s.call("POST", "/api/polls", undefined, { as, raw: "{bad", headers: { "Content-Type": "application/json" } });
+  assert.equal(r.status, 400);
+  assert.equal(r.json.error, "bad_json");
+  r = await s.call("POST", "/api/polls", poll({ description: "x".repeat(17000) }), { as });
+  assert.equal(r.status, 413);
+  r = await s.call("POST", "/api/polls", poll({ title: "" }), { as });
+  assert.deepEqual(r.json, { error: "title_required", field: "title" });
+  r = await s.call("POST", "/api/polls", poll({ end: "2026-01-01" }), { as });
+  assert.deepEqual(r.json, { error: "end_before_start", field: "end" });
+  // nothing above was created: the quota is untouched
+  assert.equal((await s.call("GET", "/api/quota", undefined, { as })).json.used, 0);
+});
+
+test("people: a name is unique whatever its case; picking it again means 'this is me'", async () => {
+  const id = await newPoll();
+  const a = await s.call("POST", `/api/polls/${id}/people`, { name: "Zoé" });
+  assert.equal(a.status, 201);
+  const again = await s.call("POST", `/api/polls/${id}/people`, { name: "  ZOÉ " });
+  assert.equal(again.status, 200);
+  assert.equal(again.json.id, a.json.id);
+  const b = await s.call("POST", `/api/polls/${id}/people`, { name: "Max", travel: "full" });
+  const ren = await s.call("PATCH", `/api/polls/${id}/people/${b.json.id}`, { name: "zoé" });
+  assert.equal(ren.status, 409);
+  assert.equal(ren.json.error, "name_taken");
+  await s.call("PATCH", `/api/polls/${id}/people/${b.json.id}`, { name: "Maxime", travel: null });
+  const r = await s.call("GET", `/api/polls/${id}`);
+  assert.deepEqual(r.json.people.map((p) => [p.name, p.travel]), [["Zoé", null], ["Maxime", null]]);
+  assert.equal((await s.call("POST", `/api/polls/${id}/people`, { name: "x".repeat(41) })).json.error, "name_too_long");
+  assert.equal((await s.call("PATCH", `/api/polls/${id}/people/999999`, { name: "y" })).status, 404);
+});
+
+test("at most 60 people per poll", async () => {
+  const id = await newPoll();
+  for (let i = 0; i < 60; i++) s.store.addPerson(id, { name: `p${i}` });
+  const r = await s.call("POST", `/api/polls/${id}/people`, { name: "one more" });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.error, "too_many_people");
+});
+
+test("painting: strokes, quick fills, only blanks, eraser; read back as one character per slot", async () => {
+  const id = await newPoll({ kind: "day", start: "2027-03-01", end: "2027-03-07" });
+  const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Ana" })).json.id;
+  const paint = (body) => s.call("POST", `/api/polls/${id}/people/${pid}/paint`, body);
+  const answers = async () => (await s.call("GET", `/api/polls/${id}`)).json.people[0].answers;
+  let r = await paint({ status: 1, slots: ["2027-03-01", "2027-03-02", "2030-01-01"] });
+  assert.equal(r.json.changed, 2);
+  assert.equal(await answers(), "1100000");
+  await paint({ status: 4, fill: { weekdays: "0000011" } });
+  assert.equal(await answers(), "1100044");
+  await paint({ status: 2, fill: {}, onlyBlank: true });
+  assert.equal(await answers(), "1122244");
+  await paint({ status: 0, slots: ["2027-03-02"] });
+  assert.equal(await answers(), "1022244");
+  r = await paint({ status: 4, slots: ["2027-03-06"] }); // already No: nothing changes
+  assert.equal(r.json.changed, 0);
+  assert.equal((await paint({ status: 7, slots: [] })).json.error, "bad_status");
+  assert.equal((await paint({ status: 1 })).json.error, "bad_slots");
+  assert.equal((await paint({ status: 1, slots: Array(601).fill("2027-03-01") })).status, 400);
+  // every change is recorded with what it replaced (Q39)
+  const log = s.store.changes(id);
+  assert.deepEqual(log[0].data, { person: pid, status: 0, before: { "2027-03-02": 1 } });
+  assert.deepEqual(log[1].data.before, { "2027-03-03": 0, "2027-03-04": 0, "2027-03-05": 0 });
+  assert.deepEqual(log[2].data, { person: pid, status: 4, before: { "2027-03-06": 0, "2027-03-07": 0 } });
+});
+
+test("removing a person keeps their whole line in the record", async () => {
+  const id = await newPoll({ kind: "day", start: "2027-03-01", end: "2027-03-03" });
+  const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Bo" })).json.id;
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 3, slots: ["2027-03-02"] });
+  assert.equal((await s.call("DELETE", `/api/polls/${id}/people/${pid}`)).status, 200);
+  assert.deepEqual((await s.call("GET", `/api/polls/${id}`)).json.people, []);
+  const [last] = s.store.changes(id);
+  assert.equal(last.kind, "person_delete");
+  assert.deepEqual(last.data, { person: pid, name: "Bo", travel: null, cells: { "2027-03-02": 3 } });
+});
+
+test("settings: anyone edits; days leaving the range are hidden, not deleted; precision converts", async () => {
+  const id = await newPoll({ kind: "day", start: "2027-03-01", end: "2027-03-03" });
+  const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Cy" })).json.id;
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, fill: {} });
+  let r = await s.call("PATCH", `/api/polls/${id}`, { end: "2027-03-02", title: "New" });
+  assert.equal(r.status, 200);
+  let g = (await s.call("GET", `/api/polls/${id}`)).json;
+  assert.equal(g.settings.title, "New");
+  assert.equal(g.people[0].answers, "11");
+  await s.call("PATCH", `/api/polls/${id}`, { end: "2027-03-03" });
+  assert.equal((await s.call("GET", `/api/polls/${id}`)).json.people[0].answers, "111");
+  // whole day -> parts: each part gets the day's status
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "half", parts: "de" });
+  g = (await s.call("GET", `/api/polls/${id}`)).json;
+  assert.equal(g.people[0].answers, "111111");
+  // parts -> whole day keeps the worst part
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 4, slots: ["2027-03-02:e"] });
+  await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 2, slots: ["2027-03-03:d"] });
+  s.store.db.exec("DELETE FROM cells WHERE slot NOT LIKE '%:%'"); // forget the old whole-day answers
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "day" });
+  assert.equal((await s.call("GET", `/api/polls/${id}`)).json.people[0].answers, "142");
+  assert.equal((await s.call("PATCH", `/api/polls/${id}`, { weekdays: "0000000" })).json.field, "weekdays");
+  assert.equal(s.store.changes(id).filter((c) => c.kind === "settings").length, 4);
+});
+
+test("every saved change moves the version and the expiry date", async () => {
+  let t = Date.UTC(2027, 0, 1);
+  const st = new Store(":memory:", { pollsPerIp: 5, livePolls: 100, maxBytes: 1e9 });
+  const id = st.createPoll(poll(), "a", t);
+  const v0 = st.getPoll(id).version;
+  const { id: pid } = st.addPerson(id, { name: "a" }, (t += 1000));
+  st.paint(id, pid, { status: 1, fill: {} }, (t += 1000));
+  const p = st.getPoll(id);
+  assert.equal(p.version, v0 + 2);
+  assert.equal(p.updatedAt, t);
+  assert.equal(p.expiresAt, t + EXPIRY_MS);
+  st.close();
+});
+
+test("cleanup: a poll without a change for 60 days is deleted, a younger one is kept", () => {
+  const t = Date.UTC(2027, 0, 1);
+  const st = new Store(":memory:", { pollsPerIp: 5, livePolls: 100, maxBytes: 1e9 });
+  const old = st.createPoll(poll(), "a", t);
+  const young = st.createPoll(poll(), "b", t + 5 * 86400000);
+  const { id: pid } = st.addPerson(old, { name: "x" }, t);
+  assert.deepEqual(st.purge(t + EXPIRY_MS + 1), { polls: 1, creations: 1 });
+  assert.equal(st.getPoll(old), null);
+  assert.ok(st.getPoll(young));
+  // its people and answers went with it
+  assert.equal(st.db.prepare("SELECT COUNT(*) AS n FROM people WHERE id = ?").get(pid).n, 0);
+  st.close();
+});
+
+test("global caps: past the live-poll cap or the database size, creation stops and /healthz says so", async () => {
+  const t = await start({ env: { APP_MAX_LIVE_POLLS: "2" } });
+  try {
+    await t.call("POST", "/api/polls", poll(), { as: "198.51.100.1" });
+    await t.call("POST", "/api/polls", poll(), { as: "198.51.100.2" });
+    const r = await t.call("POST", "/api/polls", poll(), { as: "198.51.100.3" });
+    assert.equal(r.status, 503);
+    assert.equal(r.json.error, "capacity");
+    const h = await t.call("GET", "/healthz");
+    assert.equal(h.json.polls_full, true);
+    assert.equal(h.json.polls, 2);
+    assert.ok(t.lines.some((l) => l.event === "capacity_reached" && l.level === "warn"));
+  } finally {
+    await t.close();
+  }
+  const u = await start({ env: { APP_MAX_DB_MB: "1" } });
+  try {
+    u.store.db.exec("CREATE TABLE filler (x BLOB); INSERT INTO filler VALUES (zeroblob(1100000));");
+    assert.equal((await u.call("POST", "/api/polls", poll(), { as: "198.51.100.4" })).status, 503);
+    assert.equal((await u.call("GET", "/healthz")).json.db_full, true);
+  } finally {
+    await u.close();
+  }
+});
+
+test("rate limit: writes per address per minute", async () => {
+  const t = await start({ env: { APP_WRITES_PER_MIN: "3" } });
+  try {
+    const as = "198.51.100.20";
+    const codes = [];
+    for (let i = 0; i < 4; i++) codes.push((await t.call("POST", "/api/polls", poll({ title: "" }), { as })).status);
+    assert.deepEqual(codes, [400, 400, 400, 429]);
+    assert.equal((await t.call("POST", "/api/polls", poll({ title: "" }), { as: "198.51.100.21" })).status, 400);
+  } finally {
+    await t.close();
+  }
+});
+
+/** Reads server-sent events until `count` events named `name` arrived. */
+async function events(url, name, count, during) {
+  const ctl = new AbortController();
+  const res = await fetch(url, { signal: ctl.signal });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type"), /text\/event-stream/);
+  const reader = res.body.getReader();
+  const got = [];
+  let buf = "";
+  const done = (async () => {
+    while (got.length < count) {
+      const { value, done: end } = await reader.read();
+      if (end) break;
+      buf += Buffer.from(value).toString();
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        if (block.includes(`event: ${name}`)) got.push(JSON.parse(/data: (.*)/.exec(block)[1]));
+      }
+    }
+  })();
+  await during();
+  await Promise.race([done, new Promise((r) => setTimeout(r, 3000))]);
+  ctl.abort();
+  return got;
+}
+
+test("live updates: a page hears every saved change of its poll (and only of its poll)", async () => {
+  const id = await newPoll({ kind: "day", start: "2027-03-01", end: "2027-03-03" });
+  const other = await newPoll();
+  const got = await events(`${s.base}/api/polls/${id}/events`, "changed", 2, async () => {
+    await s.call("POST", `/api/polls/${other}/people`, { name: "elsewhere" });
+    const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Live" })).json.id;
+    await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, fill: {} });
+  });
+  const v = (await s.call("GET", `/api/polls/${id}`)).json.version;
+  assert.deepEqual(got.map((e) => e.version), [v - 1, v]);
+});
+
+test("live updates: limits per address, then 429 (the page falls back to polling)", async () => {
+  const t = await start({ env: { APP_SSE_PER_IP: "2" } });
+  try {
+    const id = (await t.call("POST", "/api/polls", poll(), { as: "198.51.100.30" })).json.id;
+    const open = [];
+    for (let i = 0; i < 2; i++) {
+      const ctl = new AbortController();
+      const res = await fetch(`${t.base}/api/polls/${id}/events`, { headers: { "X-Forwarded-For": "198.51.100.31" }, signal: ctl.signal });
+      assert.equal(res.status, 200);
+      open.push(ctl);
+    }
+    assert.equal(t.hub.count, 2);
+    const r = await t.call("GET", `/api/polls/${id}/events`, undefined, { as: "198.51.100.31" });
+    assert.equal(r.status, 429);
+    assert.equal((await t.call("GET", "/api/polls/AAAAAAAAAAAAAAAAAAAAAA/events", undefined, { as: "198.51.100.32" })).status, 404);
+    open.forEach((c) => c.abort());
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(t.hub.count, 0);
+  } finally {
+    await t.close();
+  }
+});
+
+test("pages, headers and refusals", async () => {
+  const id = await newPoll();
+  for (const path of ["/", "/new", `/p/${id}`]) {
+    const r = await s.call("GET", path);
+    assert.equal(r.status, 200, path);
+    assert.match(r.headers.get("content-type"), /text\/html/);
+    assert.match(r.headers.get("content-security-policy"), /default-src 'self'.*script-src 'self'/);
+    assert.equal(r.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(r.headers.get("x-frame-options"), "DENY");
+  }
+  for (const path of ["/.env", "/.git/config", "/p/short", "/server/app.js", "/api/nothing"]) {
+    assert.equal((await s.call("GET", path)).status, 404, path);
+  }
+  assert.equal((await s.call("PUT", `/api/polls/${id}`, {})).status, 405);
+  assert.equal((await s.call("POST", "/", {})).status, 405);
+  const h = await s.call("GET", "/healthz");
+  assert.equal(h.json.status, "ok");
+  assert.equal(h.json.db, "ok");
+  assert.equal(h.json.index, true);
+  assert.equal(typeof h.json.polls, "number");
+});
