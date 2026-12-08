@@ -1,0 +1,500 @@
+// Visual use cases of datefinder (hosh-management AGENTS.md section 3), listed in TESTING.md "Visual use cases".
+// Every case is shot at the 3 widths, each in a fresh browser context (a first-time visitor).
+// Data is seeded through the real API with fixed dates (2027), and "today" is pinned on the page
+// (localStorage df.today) so every run draws the same calendar. Phones are driven with real touch
+// events, desktops with the mouse. Each case also CHECKS what it did, reading the result back from the
+// server: these checks are the tests of the front-end (web/js/app.js).
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { decodeAnswers, slotsOf } from "../web/js/model.js";
+
+export const WIDTHS = [1400, 1024, 390];
+const TODAY = "2027-01-04";
+let seq = 0;
+
+/* ---------- seeding through the API ---------- */
+
+async function call(base, method, path, body) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { "Content-Type": "application/json", "X-Forwarded-For": `198.51.100.${(seq++ % 250) + 1}` },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${JSON.stringify(json)}`);
+  return json;
+}
+
+const TRIP = {
+  title: "Ski trip with the team",
+  description: "Chalet in Les Arcs, 4 rooms.\nBring boots, we share cars from Lyon.",
+  kind: "days", length: 3, precision: "day", start: "2027-01-04", end: "2027-03-28", weekdays: "1111111", travel: "half",
+};
+
+/** A deterministic group: 6 people, weekends mostly free, a few Nos and Maybes. */
+async function seedTrip(base, over = {}) {
+  const { id } = await call(base, "POST", "/api/polls", { ...TRIP, ...over });
+  const names = ["Ana", "Bastien", "Chloé", "Dmitri", "Emma", "Farid"];
+  const pids = {};
+  let r = 7;
+  const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647);
+  for (const name of names) {
+    const { id: pid } = await call(base, "POST", `/api/polls/${id}/people`, { name });
+    pids[name] = pid;
+    if (name === "Farid") continue; // one person has not filled anything yet
+    await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, fill: { weekdays: "0000111" } });
+    for (const [status, n] of [[4, 8], [2, 6], [3, 5]]) {
+      const slots = [];
+      for (let i = 0; i < n; i++) slots.push(new Date(Date.UTC(2027, 0, 4 + Math.floor(rnd() * 84))).toISOString().slice(0, 10));
+      await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status, slots });
+    }
+  }
+  return { id, pids };
+}
+
+async function answersOf(base, id, name) {
+  const v = await call(base, "GET", `/api/polls/${id}`);
+  const p = v.people.find((x) => x.name === name);
+  return p ? decodeAnswers(slotsOf(v.settings), p.answers) : null;
+}
+
+/* ---------- page helpers ---------- */
+
+async function must(p, expression, what, ms = 10000) {
+  if (!(await p.waitFor(expression, ms))) {
+    let seen = "";
+    try { seen = JSON.stringify(await p.evaluate(`(() => { try { return (${expression}); } catch (e) { return String(e); } })()`)); } catch { /* gone */ }
+    throw new Error(`${what}${seen ? ` (got ${seen})` : ""}`);
+  }
+}
+
+function assert(cond, what) {
+  if (!cond) throw new Error(what);
+}
+
+const ready = "document.documentElement.dataset.state === 'ready'";
+
+/** Opens a page of the site with today pinned and, optionally, an identity for a poll. */
+async function open(p, base, path, { me, lang } = {}) {
+  await p.goto(`${base}/`);
+  await p.evaluate(`(() => {
+    localStorage.setItem("df.today", ${JSON.stringify(JSON.stringify(TODAY))});
+    localStorage.setItem("df.hint.period", "true");
+    ${lang ? `localStorage.setItem("df.lang", ${JSON.stringify(JSON.stringify(lang))});` : ""}
+    ${me ? `localStorage.setItem("df.me.${me.id}", ${JSON.stringify(JSON.stringify(me.pid))});` : ""}
+    return true;
+  })()`);
+  await p.goto(base + path);
+  await must(p, ready, "the page did not render");
+  await sleep(100);
+}
+
+const isPhone = (p) => p.evaluate("innerWidth < 600");
+
+/** Centre of an element in the viewport, after scrolling it into view. */
+async function centre(p, selector, part = 0.5) {
+  const r = await p.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    el.scrollIntoView({ block: "center", inline: "center" });
+    const b = el.getBoundingClientRect();
+    return [b.left + b.width / 2, b.top + b.height * ${part}];
+  })()`);
+  if (!r) throw new Error(`no element ${selector}`);
+  await sleep(50);
+  return r;
+}
+
+async function click(p, selector) {
+  const [x, y] = await centre(p, selector);
+  if (await isPhone(p)) {
+    await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } else {
+    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+  }
+  await sleep(120);
+}
+
+/** A press on a day of the calendar that lasts `ms` (a long-press when ≥ 450). */
+async function press(p, selector, ms) {
+  const [x, y] = await centre(p, selector);
+  if (await isPhone(p)) {
+    await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await sleep(ms);
+    await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } else {
+    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+    await sleep(ms);
+    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+  }
+  await sleep(150);
+}
+
+/** Drags from one day to another along a week row (horizontal: on a phone it paints, not scrolls). */
+async function drag(p, from, to) {
+  const [x0, y0] = await centre(p, from);
+  const [x1, y1] = await p.evaluate(`(() => { const b = document.querySelector(${JSON.stringify(to)}).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+  const steps = 12;
+  if (await isPhone(p)) {
+    await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x0, y: y0 }] });
+    for (let i = 1; i <= steps; i++) {
+      await p.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x0 + ((x1 - x0) * i) / steps, y: y0 + ((y1 - y0) * i) / steps }] });
+      await sleep(16);
+    }
+    await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } else {
+    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x0, y: y0 });
+    await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: x0, y: y0, button: "left", buttons: 1, clickCount: 1 });
+    for (let i = 1; i <= steps; i++) {
+      await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x0 + ((x1 - x0) * i) / steps, y: y0 + ((y1 - y0) * i) / steps, buttons: 1 });
+      await sleep(16);
+    }
+    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y: y1, button: "left", buttons: 0, clickCount: 1 });
+  }
+  await sleep(200);
+}
+
+const day = (d) => `.day.on[data-date="${d}"] .disc`;
+const settled = "!document.querySelector('#undo') || true";
+
+/** Waits until the server holds `expected` (Map slot -> status subset) for `name`. */
+async function serverHas(base, id, name, expected, what) {
+  const end = Date.now() + 8000;
+  let got;
+  while (Date.now() < end) {
+    got = await answersOf(base, id, name);
+    if (got && Object.entries(expected).every(([k, v]) => (got.get(k) || 0) === v)) return got;
+    await sleep(100);
+  }
+  const seen = Object.fromEntries(Object.keys(expected).map((k) => [k, got?.get(k) || 0]));
+  throw new Error(`${what}: server has ${JSON.stringify(seen)}, expected ${JSON.stringify(expected)}`);
+}
+
+/* ---------- cases ---------- */
+
+export const CASES = [
+  // ---------- home ----------
+  { id: "H1-home", path: "/", dark: true, steps: (p, base) => open(p, base, "/") },
+  {
+    id: "H2-home-french", path: "/",
+    steps: async (p, base) => {
+      await open(p, base, "/");
+      await click(p, "button.lang");
+      await must(p, "document.documentElement.lang === 'fr' && /Créer un sondage/.test(document.body.textContent)", "the switch did not turn the page to French");
+      await must(p, "localStorage.getItem('df.lang') === '\"fr\"'", "the language is not remembered");
+    },
+  },
+
+  // ---------- creator guide (BRIEF D6) ----------
+  { id: "N1-guide-kind", path: "/", steps: (p, base) => open(p, base, "/new") },
+  {
+    id: "N2-guide-when", path: "/",
+    steps: async (p, base) => {
+      await open(p, base, "/new");
+      await click(p, '[data-kind="days"]');
+      await must(p, "document.querySelector('main').dataset.step === 'when' && document.querySelector('output[name=length]').textContent === '3'", "several days did not lead to the dates with 3 days");
+      await click(p, ".stepper button:last-child");
+      await must(p, "document.querySelector('output[name=length]').textContent === '4'", "the + did not add a day");
+    },
+  },
+  {
+    id: "N3-guide-travel", path: "/",
+    steps: async (p, base) => {
+      await open(p, base, "/new");
+      await click(p, '[data-kind="weekend"]');
+      await click(p, "#next");
+      await must(p, "document.querySelector('main').dataset.step === 'travel'", "no travel step for a weekend");
+      await must(p, "document.querySelector('.choice.on').dataset.value === 'half'", "a weekend does not start with half a day of travel");
+      await click(p, '.choice[data-value="full"]');
+      await must(p, "document.querySelector('.choice.on').dataset.value === 'full'", "the choice did not change");
+    },
+  },
+  {
+    id: "N4-guide-title-missing", path: "/", mask: [".quota"],
+    steps: async (p, base) => {
+      await open(p, base, "/new");
+      await click(p, '[data-kind="moment"]');
+      await must(p, "document.querySelectorAll('.chips.parts .chip.on').length === 4", "a moment does not offer the 4 parts of the day");
+      await click(p, "#next");
+      await must(p, "document.querySelector('main').dataset.step === 'about'", "a moment should skip the travel question");
+      await click(p, "#create");
+      await must(p, "/A title is needed/.test(document.querySelector('.error')?.textContent || '')", "no error for a missing title");
+      await must(p, "location.pathname === '/new'", "the poll was created without a title");
+    },
+  },
+  {
+    id: "N5-guide-created", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      await open(p, base, "/new");
+      await click(p, '[data-kind="day"]');
+      await p.evaluate(`(() => { const set = (n, v) => { const el = document.querySelector('input[name=' + n + ']'); el.value = v; el.dispatchEvent(new Event('change')); }; set('start', '2027-02-01'); return true; })()`);
+      await sleep(50);
+      await p.evaluate(`(() => { const el = document.querySelector('input[name=end]'); el.value = '2027-03-31'; el.dispatchEvent(new Event('change')); return true; })()`);
+      await click(p, "#next");
+      await click(p, "#next");
+      await p.evaluate(`(() => { const t = document.querySelector('input[name=title]'); t.value = 'Birthday picnic'; t.dispatchEvent(new Event('input')); const d = document.querySelector('textarea[name=description]'); d.value = 'In the park, bring a blanket'; d.dispatchEvent(new Event('input')); return true; })()`);
+      await click(p, "#create");
+      await must(p, "/^\\/p\\/[A-Za-z0-9_-]{22}$/.test(location.pathname) && document.querySelector('.poll-title')?.textContent === 'Birthday picnic'", "the poll page did not open after creation");
+      await must(p, "!!document.querySelector('.fresh')", "no deletion warning right after creation");
+      const id = await p.evaluate("location.pathname.slice(3)");
+      const v = await call(base, "GET", `/api/polls/${id}`);
+      assert(v.settings.kind === "day" && v.settings.start === "2027-02-01" && v.settings.end === "2027-03-31", `stored settings ${JSON.stringify(v.settings)}`);
+      assert(v.settings.description === "In the park, bring a blanket", "description not stored");
+    },
+  },
+
+  // ---------- a poll: who are you, filling (BRIEF D7, D11) ----------
+  {
+    id: "P1-picker", path: "/", dark: true, mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      await must(p, "document.querySelectorAll('.chips.names .chip').length === 6", "the 6 names are not offered");
+    },
+  },
+  {
+    id: "P2-new-person", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      await p.evaluate(`(() => { const i = document.querySelector('input[name=name]'); i.value = 'Gaëlle'; i.dispatchEvent(new Event('input')); return true; })()`);
+      await click(p, ".add-name button");
+      await must(p, "!!document.querySelector('.brushbar') && document.querySelector('.mebar strong')?.textContent === 'Gaëlle'", "the new person is not filling");
+      const v = await call(base, "GET", `/api/polls/${id}`);
+      assert(v.people.some((x) => x.name === "Gaëlle"), "Gaëlle was not saved");
+      // the same name in another case is the same person
+      await p.evaluate(`(async () => { await fetch('/api/polls/${id}/people', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'gaëlle' }) }); return true; })()`);
+      const v2 = await call(base, "GET", `/api/polls/${id}`);
+      assert(v2.people.filter((x) => x.name.toLowerCase() === "gaëlle").length === 1, "a second Gaëlle was created");
+    },
+  },
+  {
+    id: "P3-me", path: "/", dark: true, mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id, pids } = await seedTrip(base);
+      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Ana } });
+      await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && document.querySelectorAll('.mode-me .day.on').length === 84", "Ana's calendar is not shown");
+      await must(p, "document.querySelector('.brush.on')?.dataset.status === '1'", "the brush does not start on Available");
+    },
+  },
+  {
+    id: "P4-paint", path: "/", mask: [".expiry", "#toast"],
+    steps: async (p, base) => {
+      const { id, pids } = await seedTrip(base);
+      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
+      // a tap paints one day with the brush
+      await click(p, '.brush[data-status="2"]');
+      await press(p, day("2027-01-13"), 60);
+      await serverHas(base, id, "Farid", { "2027-01-13": 2 }, "a tap did not save Maybe");
+      // a horizontal drag paints every day it crosses (Mon 18 → Thu 21)
+      await click(p, '.brush[data-status="1"]');
+      await drag(p, day("2027-01-18"), day("2027-01-21"));
+      await serverHas(base, id, "Farid", { "2027-01-18": 1, "2027-01-19": 1, "2027-01-20": 1, "2027-01-21": 1 }, "a drag did not paint the week");
+      // tap a start, long-press an end: the whole period (D11)
+      await click(p, '.brush[data-status="4"]');
+      await press(p, day("2027-02-01"), 60);
+      await press(p, day("2027-02-10"), 700);
+      const exp = {};
+      for (let d = 1; d <= 10; d++) exp[`2027-02-${String(d).padStart(2, "0")}`] = 4;
+      await serverHas(base, id, "Farid", exp, "the long-press did not paint the period");
+      await must(p, "document.querySelector('.day[data-date=\"2027-02-05\"] .disc').classList.contains('s4')", "the period is not shown");
+      // the eraser takes one day back to blank
+      await click(p, '.brush[data-status="0"]');
+      await press(p, day("2027-02-05"), 60);
+      await serverHas(base, id, "Farid", { "2027-02-05": 0, "2027-02-04": 4 }, "the eraser did not clear the day");
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+  {
+    id: "P5-fill-sheet", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id, pids } = await seedTrip(base);
+      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
+      await click(p, '.brush[data-status="3"]');
+      await click(p, "#fill");
+      await must(p, "/If needed/.test(document.querySelector('.sheet h3')?.textContent || '')", "the fill sheet does not name the brush");
+    },
+  },
+  {
+    id: "P6-quick-fill-undo", path: "/", mask: [".expiry", "#toast"],
+    steps: async (p, base) => {
+      const { id, pids } = await seedTrip(base);
+      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
+      await click(p, '.brush[data-status="1"]');
+      await click(p, "#fill");
+      await click(p, "#fill-weekends");
+      await serverHas(base, id, "Farid", { "2027-01-09": 1, "2027-01-10": 1, "2027-03-28": 1, "2027-01-11": 0 }, "all weekends were not filled");
+      await click(p, '.brush[data-status="4"]');
+      await click(p, "#fill");
+      await click(p, "#fill-blanks");
+      await serverHas(base, id, "Farid", { "2027-01-11": 4, "2027-01-09": 1 }, "blank days were not filled, or filled days were overwritten");
+      await click(p, "#undo");
+      await serverHas(base, id, "Farid", { "2027-01-11": 0, "2027-01-09": 1 }, "undo did not take the blank fill back");
+      await must(p, "document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s0')", "undo is not shown");
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+
+  // ---------- the group (BRIEF D12, D13) ----------
+  {
+    id: "G1-everyone", path: "/", dark: true, mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      await click(p, '[data-tab="all"]');
+      await must(p, "document.querySelectorAll('.mode-all .win-day').length >= 3 && document.querySelectorAll('.recap li').length === 5", "the best windows are not marked");
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+  {
+    id: "G2-day-detail", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      await click(p, '[data-tab="all"]');
+      await click(p, '.mode-all .day.on[data-date="2027-01-09"]');
+      await must(p, "/Sat 9 Jan/.test(document.querySelector('.sheet h3')?.textContent || '') && /Farid/.test(document.querySelector('.sheet').textContent)", "the day detail does not list who is free and who did not answer");
+    },
+  },
+  {
+    id: "G3-window-detail", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      const first = await p.evaluate("document.querySelector('.win.first .when').textContent");
+      await click(p, ".win.first");
+      await must(p, `document.querySelector('.sheet h3')?.textContent === ${JSON.stringify(first)}`, "the window detail did not open");
+    },
+  },
+  {
+    id: "G4-table", path: "/", dark: true, mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      await click(p, '[data-tab="table"]');
+      await must(p, "document.querySelectorAll('.grid-table tbody tr').length === 6 && document.querySelectorAll('.grid-table thead th').length === 85", "the table is not 6 people x 84 days");
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+  {
+    id: "G5-fill-as-other", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      await click(p, '[data-tab="table"]');
+      await click(p, ".grid-table tbody tr:nth-child(3) .who-btn");
+      await must(p, "/Chloé/.test(document.querySelector('.sheet h3')?.textContent || '')", "the person sheet did not open");
+    },
+  },
+  {
+    id: "G6-empty-poll", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await call(base, "POST", "/api/polls", { ...TRIP, title: "Nobody yet", description: "" });
+      await open(p, base, `/p/${id}`);
+      await must(p, "/No answers yet/.test(document.querySelector('.band-recap').textContent)", "an empty poll should say there is no answer yet");
+    },
+  },
+  {
+    id: "G7-live", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id, pids } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      await click(p, '[data-tab="all"]');
+      await must(p, "!!document.querySelector('.mode-all')", "everyone view");
+      // someone else fills from another device: this page updates by itself (server push, D7c)
+      await call(base, "POST", `/api/polls/${id}/people/${pids.Farid}/paint`, { status: 1, fill: {} });
+      await must(p, "document.querySelector('.day[data-date=\"2027-02-17\"] .yes-count')?.textContent >= '1'", "the page did not update without a reload", 8000);
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+
+  // ---------- parts of the day (BRIEF D5) ----------
+  {
+    id: "D1-parts", path: "/", dark: true, mask: [".expiry", "#toast"],
+    steps: async (p, base) => {
+      const { id } = await call(base, "POST", "/api/polls", {
+        title: "Team dinner", description: "", kind: "moment", precision: "quarter", parts: "aen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111111",
+      });
+      const { id: a } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Ana" });
+      await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 1, fill: { parts: "e" } });
+      const { id: b } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
+      await open(p, base, `/p/${id}`, { me: { id, pid: b } });
+      // a tap paints the whole day (all its parts)
+      await press(p, day("2027-01-12"), 60);
+      await serverHas(base, id, "Bo", { "2027-01-12:a": 1, "2027-01-12:e": 1, "2027-01-12:n": 1 }, "a tap did not paint every part");
+      // "Parts" mode: a tap paints the band under the finger (the last one: night)
+      await click(p, "#precise");
+      await click(p, '.brush[data-status="4"]');
+      const [x, y] = await centre(p, day("2027-01-14"), 0.88);
+      if (await isPhone(p)) {
+        await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else {
+        await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+        await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+      }
+      await serverHas(base, id, "Bo", { "2027-01-14:n": 4, "2027-01-14:a": 0 }, "parts mode did not paint only the night");
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+  {
+    id: "D2-parts-everyone", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await call(base, "POST", "/api/polls", {
+        title: "Team dinner", description: "", kind: "moment", precision: "quarter", parts: "aen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111100",
+      });
+      for (const [name, part, st] of [["Ana", "e", 1], ["Bo", "e", 2], ["Cy", "a", 1]]) {
+        const { id: pid } = await call(base, "POST", `/api/polls/${id}/people`, { name });
+        await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status: st, fill: { parts: part } });
+      }
+      await open(p, base, `/p/${id}`);
+      await click(p, '[data-tab="all"]');
+      await must(p, "/Evening/.test(document.querySelector('.win.first .when').textContent)", "the best moment is not an evening");
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+
+  // ---------- editing, travel, missing poll ----------
+  {
+    id: "E1-edit", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id } = await seedTrip(base);
+      await open(p, base, `/p/${id}`);
+      await click(p, "#edit");
+      await p.evaluate(`(() => { const t = document.querySelector('input[name=title]'); t.value = 'Ski trip 2027'; t.dispatchEvent(new Event('input')); return true; })()`);
+      await click(p, "#save");
+      await must(p, "document.querySelector('.poll-title')?.textContent === 'Ski trip 2027'", "the new title is not shown");
+      const v = await call(base, "GET", `/api/polls/${id}`);
+      assert(v.settings.title === "Ski trip 2027", "the title was not saved");
+      await click(p, "#edit");
+      await must(p, "document.querySelector('input[name=title]')?.value === 'Ski trip 2027'", "the edit form does not show the poll");
+    },
+  },
+  {
+    id: "E2-my-travel", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const { id, pids } = await seedTrip(base);
+      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Ana } });
+      await p.evaluate(`(() => { const s = document.querySelector('select[name=travel]'); s.value = 'full'; s.dispatchEvent(new Event('change')); return true; })()`);
+      const end = Date.now() + 5000;
+      let travel;
+      while (Date.now() < end && travel !== "full") {
+        travel = (await call(base, "GET", `/api/polls/${id}`)).people.find((x) => x.name === "Ana").travel;
+        await sleep(100);
+      }
+      assert(travel === "full", `Ana's travel is ${travel}`);
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+  {
+    id: "E3-not-found", path: "/",
+    steps: async (p, base) => {
+      await open(p, base, "/p/AAAAAAAAAAAAAAAAAAAAAA");
+      await must(p, "/does not exist/.test(document.querySelector('h1').textContent)", "a missing poll is not reported");
+    },
+  },
+];
