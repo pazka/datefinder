@@ -1,0 +1,141 @@
+name: ci
+
+# push to main / PR → tests → build → Trivy CRITICAL gate → hardened container smoke → (main only)
+# push ghcr.io/pazka/datefinder:ci and :<sha>. Box standard (hosh-migration 11-BOX-STANDARD.md).
+on:
+  push:
+    branches: [main, 'agent/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/pazka/datefinder
+  # Trivy from its image pinned by digest (no third-party action holding a token).
+  TRIVY_IMAGE: mirror.gcr.io/aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa
+
+jobs:
+  test:   # unit + API + log tests (no dependency: nothing to install)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - run: node --test "test/*.test.js"
+      - name: No third-party dependency (BRIEF D2; a new one needs the owner)
+        run: |
+          node -e 'const p=require("./package.json"); const d={...p.dependencies,...p.devDependencies}; if (Object.keys(d).length) { console.error("::error::dependencies found: "+Object.keys(d)); process.exit(1) }'
+          test ! -e package-lock.json
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7   # the visual harness (Node built-ins only, global WebSocket)
+        with:
+          node-version: "26"
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build (local, for scanning)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: datefinder:scan
+          build-args: |
+            VERSION=ci
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Node runtime guard (CVE-2026-111497, pazka/hosh-management#5): Trivy does not reliably flag
+      # the Node binary itself, so check its version directly. Distroless: node is /nodejs/bin/node.
+      - name: Node runtime is a patched LTS
+        run: bash scripts/check-node-version.sh datefinder:scan /nodejs/bin/node
+
+      - name: The Node guard bites (Node 24.21.0 must be refused)
+        run: |
+          set -euo pipefail
+          docker pull -q node:24.21.0-alpine
+          if out=$(bash scripts/check-node-version.sh node:24.21.0-alpine 2>&1); then
+            echo "::error::check-node-version.sh accepted Node 24.21.0 (below the patched 24.22.3)"; exit 1
+          fi
+          echo "refused as expected: ${out//::error::/}"
+          echo "$out" | grep -q 'runs Node 24.21.0 < 24.22.3'
+
+      - name: Trivy gate (CRITICAL, fixable)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
+            --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress \
+            --db-repository mirror.gcr.io/aquasec/trivy-db,ghcr.io/aquasecurity/trivy-db \
+            datefinder:scan
+
+      - name: Container smoke (same hardening as the box) + capability checks
+        run: |
+          set -euo pipefail
+          trap 'docker logs smoke 2>&1 | tail -n 40; docker inspect -f "{{json .State}}" smoke' ERR
+          # no --user: the image itself must run as 10001 (a Dockerfile regression must show)
+          test "$(docker image inspect --format '{{.Config.User}}' datefinder:scan)" = "10001:10001"
+          # a fresh named volume at /data, as on the box: the image must be able to write its database there
+          docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true --pids-limit 128 --memory 256m \
+            -v datefinder-smoke:/data -p 127.0.0.1:8000:8000 datefinder:scan
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && break; sleep 2
+          done
+          test "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy
+          # the exact argv hosh-deploy runs after every deploy (POST_DEPLOY)
+          docker exec smoke /nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000
+          curl -fsS http://127.0.0.1:8000/healthz
+          # nothing but JSON lines on stdout (logging standard)
+          docker logs smoke 2>/dev/null | node -e 'let n=0; require("readline").createInterface({input:process.stdin}).on("line",l=>{JSON.parse(l);n++}).on("close",()=>console.log(n+" JSON log lines"))'
+          docker logs smoke | tail -n 5
+          # the data survives a restart (state only in the volume)
+          docker restart smoke
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && break; sleep 2
+          done
+          docker exec smoke /nodejs/bin/node /app/server/smoke.js http://127.0.0.1:8000
+          docker rm -f smoke
+          docker volume rm datefinder-smoke
+
+      # Visual regression (hosh-management AGENTS.md section 3, use cases in TESTING.md): the runner's Chrome
+      # driven over the DevTools protocol, Node built-ins only; every case at 1400 / 1024 / 390 against
+      # visual/baseline/. A failing shot is printed in the log (VISUAL_PRINT_NEW=1): visual/from-log.mjs takes it back.
+      - name: Visual regression (screenshots vs baselines)
+        run: VISUAL_PRINT_NEW=1 CHROME="$(command -v google-chrome || command -v chromium)" bash visual/run.sh datefinder:scan
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push :ci and :<sha>
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:ci
+            ${{ env.IMAGE }}:${{ github.sha }}
+          build-args: |
+            VERSION=ci
+            REVISION=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha
