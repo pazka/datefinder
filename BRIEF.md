@@ -1,6 +1,6 @@
-# findadate: brief (DRAFT, being decided with the owner)
+# datefinder: brief (DRAFT, being decided with the owner)
 
-Site: **https://findadate.hosh.it**. Repo: `pazka/findadate` (public, from `pazka/hosh-app-template`).
+Site: **https://datefinder.hosh.it**. Repo: `pazka/datefinder` (renamed from `pazka/findadate`) (public, from `pazka/hosh-app-template`).
 Owner: Alexandre (pazka). Status: design interview in progress (started 2026-12-08). Nothing is built yet.
 
 ## Purpose
@@ -11,7 +11,7 @@ are most likely to work. Filling the calendar must be fast on a phone.
 ## Decided (owner, 2026-12-08)
 | # | Topic | Decision |
 |---|---|---|
-| D1 | Repo | `pazka/findadate` → `findadate.hosh.it`, standard box app (one container, SQLite in `/data`, `hosh-deploy`). |
+| D1 | Repo | `pazka/datefinder` → `datefinder.hosh.it` (owner, round 3), standard box app (one container, SQLite in `/data`, `hosh-deploy`). |
 | D2 | Stack | Node 26 with built-in `node:sqlite`; plain HTML/CSS/JS in the browser; **no third-party dependency**. |
 | D3 | Statuses | 🟢 Available · 🟡 Maybe · 🟠 If needed (not ideal, but I can make the effort if it is the only date) · 🔴 No. A day nobody touched is **not filled in** (grey hatching), never "No". |
 | D4 | Range | Creator picks a start and end date (default next 3 months, max 12) and can limit to some weekdays. The months scroll like the reference leave-request calendar. |
@@ -28,15 +28,20 @@ are most likely to work. Filling the calendar must be fast on a phone.
 | D10c | Limits | Body <= 16 KB; title <= 100, description <= 2000, name <= 40 characters; <= 60 people per poll; plain text only, links not clickable (copy button); <= 60 saves/min per IP; global caps 5000 live polls and 200 MB database (creation stops, `/healthz` flag); daily purge; logs hold a salted IP hash only. |
 | D10d | Closing | The poll can pin the chosen date and be locked; both undoable; pinning counts as activity. |
 | D11 | Filling | **Brush** model: thumb bar with 4 statuses + eraser; tap or drag to paint; tap start + long-press end paints a period; quick fills (all weekends, all weekdays, all remaining blanks); each stroke saves; undo one stroke. |
-| D12 | Seeing | Two modes on one calendar: **Me** and **Everyone** (per-day status shares, best windows highlighted, tap a day for names per status). A recap strip lists the top 3-5 windows; tapping one jumps to it. |
-| D13 | Ranking | Per window: fewest **No**, then score Available 1 / Maybe 0.6 / If needed 0.3, then fewest blanks. A window counts as its worst day per person. A "No" pushes a window down but never hides it; the No count shows in red. |
+| D12 | Seeing | **Me**: my calendar, one filled circle per day (slices for day parts). **Everyone**, readable at 50 people: (1) calendar heat, each day/part coloured by score, small available count, red dot when there is a No, tap for names per status; (2) table, people x days, sticky names, scrolls both ways. A recap strip on top of both lists the top 3-5 windows; tapping one jumps to it. |
+| D13 | Ranking | Per window: fewest **No**, then score Available 1 / Maybe 0.6 / If needed 0.3, then fewest blanks. A window counts as its worst day per person. A "No" pushes a window down but never hides it; the No count shows in red. "Several days": ranked on the N-day core, each window shows how far it stretches ("can extend to 5 days for 7 of 9 people"), tap for who drops out. Travel: whole day = the day before and after must not be No for that person (Maybe / If needed lower the score); half a day = the evening before and morning after when the poll has parts, else the neighbour days at half weight (a No there only lowers the score). Travel days show as a stripe in the table. |
 | D14 | Guide me | Built as an **experimental** mode: no-go days first, then weekends, then weekdays, then the days already best for the group. |
 | D15 | Look | Colourful but efficient: flat saturated colour, no outlined rounded cards, no shadows, filled circles for days, hatching for blanks, large touch targets. **Dark mode follows the system setting.** |
 | D16 | Language | English and French, switchable in the app, translations in the app. |
 | D17 | Holidays | Not shown. |
 | D18 | Name | Shown name: **datefinder**. |
 | D19 | Dates | Plain calendar dates (`2027-03-12`), parts of the day are labels. A **time zone mode** for groups across time zones is a later feature. |
-| D20 | Process | No prototype: real build, then iterate with the owner. |
+| D20 | Process | No prototype: real build, then iterate with the owner. Owner fast lane (hub AGENTS.md §2b): branch `agent/feat-v1-20261208`, independent QA subagent, merge, release; the first box install needs an owner box session + sudo window. |
+| D21 | Edits with answers | Parts → whole day keeps the worst part; whole day → parts copies the status into each part; days leaving the range are hidden, not deleted; every settings change is in the history and can be restored. |
+| D22 | Delete a poll | Anyone, with a double confirmation (type the poll's name). Kept 7 days in a trash, restorable by anyone with the link, then gone. |
+| D23 | Live limits | SSE: <= 4 connections per IP, 100 per poll, 500 in total; each closes after 10 min and the browser reconnects; past a limit the page polls every 30 s; the server only says "poll X changed". |
+| D24 | Look | Direction **colour block**: each zone (header, recap, brush bar) a full-width band of its own strong colour; the calendar on a neutral background so the statuses read. |
+| D25 | Scope | **v0.1**: creator guide, brush filling, Me / Everyone (heat + table), recap with extension and travel, live updates, limits, cleanup, EN/FR, dark mode. **v0.2**: Guide me (experimental), history with restore, xlsx export + copy as text, pin / lock, poll trash. Later: time zone mode. |
 
 ## Open questions
 See the interview log in the session; answers are copied here as they come.
