@@ -11,7 +11,7 @@ import { Store } from "../server/store.js";
 
 export const WEB = fileURLToPath(new URL("../web", import.meta.url));
 
-export async function start({ env = {}, clock, hubOptions, level = "debug" } = {}) {
+export async function start({ env = {}, clock, now, hubOptions, level = "debug" } = {}) {
   const config = loadConfig({ APP_STATIC_DIR: WEB, APP_VERSION: "v9.9.9", ...env });
   const lines = [];
   const out = { write: (s) => lines.push(...s.trim().split("\n").map((l) => JSON.parse(l))) };
@@ -29,6 +29,7 @@ export async function start({ env = {}, clock, hubOptions, level = "debug" } = {
     writes: new RateLimiter(config.writesPerMin),
     hub,
     ...(clock ? { clock } : {}),
+    ...(now ? { now } : {}),
   });
   const server = createServer(app);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));

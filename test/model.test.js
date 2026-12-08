@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   BLANK, IFNEEDED, MAYBE, NO, YES,
-  addDays, daysOf, decodeAnswers, defaultsFor, encodeAnswers, expandFill, heat, normalizeSettings,
+  LIMITS, addDays, daysOf, decodeAnswers, defaultsFor, encodeAnswers, expandFill, extension, heat, normalizeSettings,
   personInWindow, rank, slotsOf, weekday, dayNumber, windowsOf, cleanText,
   defaultFlex, eventLength, suggestRange,
 } from "../web/js/model.js";
@@ -81,6 +81,36 @@ test("quick fills and strokes expand to the poll's own slots only", () => {
   const q = normalizeSettings({ ...defaultsFor("moment", "2027-03-01"), title: "x", end: "2027-03-02", parts: "ae" }).value;
   assert.deepEqual(expandFill(q, { slots: ["2027-03-02"] }), ["2027-03-02:a", "2027-03-02:e"]);
   assert.deepEqual(expandFill(q, { fill: { parts: "e" } }), ["2027-03-01:e", "2027-03-02:e"]);
+  // ...and on a poll with parts, a whole day outside the range, or a part the poll does not have, stores nothing
+  const men = normalizeSettings({ ...defaultsFor("day", "2027-03-01"), title: "x", end: "2027-03-02", precision: "quarter", parts: "men" }).value;
+  assert.deepEqual(expandFill(men, { slots: ["2027-03-02", "2027-06-01", "2027-03-01:a", "2027-06-01:m"] }), ["2027-03-02:m", "2027-03-02:e", "2027-03-02:n"]);
+});
+
+test("limits (BRIEF D10c) are accepted at their exact value and refused one past it", () => {
+  const ok = (over) => normalizeSettings({ ...defaultsFor("days", "2027-03-01"), title: "T", ...over });
+  assert.equal(ok({ length: LIMITS.minDays }).ok, true, "2 days, the guide's minimum");
+  assert.equal(ok({ length: LIMITS.minDays - 1 }).error, "bad_length");
+  assert.equal(ok({ length: LIMITS.maxDays }).ok, true);
+  assert.equal(ok({ length: LIMITS.maxDays + 1 }).error, "bad_length");
+  assert.equal(ok({ title: "t".repeat(LIMITS.title) }).ok, true);
+  assert.equal(ok({ title: "t".repeat(LIMITS.title + 1) }).error, "title_too_long");
+  assert.equal(ok({ description: "d".repeat(LIMITS.description) }).ok, true);
+  assert.equal(ok({ description: "d".repeat(LIMITS.description + 1) }).error, "description_too_long");
+  assert.equal(cleanText("n".repeat(LIMITS.name), LIMITS.name), "n".repeat(LIMITS.name));
+  assert.equal(cleanText("n".repeat(LIMITS.name + 1), LIMITS.name), null);
+  assert.equal(ok({ start: "2027-01-01", end: addDays("2027-01-01", LIMITS.spanDays - 1) }).ok, true, "366 days");
+  assert.equal(ok({ start: "2027-01-01", end: addDays("2027-01-01", LIMITS.spanDays) }).error, "range_too_long");
+  // a stroke of exactly 600 slots (the page cuts long strokes into chunks of 600)
+  const year = base({ start: "2027-01-01", end: "2027-12-31" });
+  const days = daysOf(year);
+  const s600 = [...days, ...days].slice(0, LIMITS.strokeSlots);
+  assert.equal(expandFill(year, { slots: s600 }).length, 365);
+  assert.equal(expandFill(year, { slots: [...s600, days[0]] }), null);
+});
+
+test("a missing title is required, not too long", () => {
+  assert.equal(normalizeSettings({ kind: "day", start: "2027-03-01", end: "2027-03-03" }).error, "title_required");
+  assert.equal(normalizeSettings({ kind: "day", title: null, start: "2027-03-01", end: "2027-03-03" }).error, "title_required");
 });
 
 test("windows: days, weekends (long ones on request) and runs of N days", () => {
@@ -120,6 +150,11 @@ test("ranking: a window counts as its worst day per person; parts of a day too",
   const q = normalizeSettings({ ...defaultsFor("day", "2027-03-01"), title: "x", end: "2027-03-01", precision: "half", parts: "de" }).value;
   const qa = new Set(daysOf(q));
   assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES, "2027-03-01:e": NO }), qa).status, NO);
+  // the worst part, wherever it is in the day (not the last one)
+  assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": NO, "2027-03-01:e": YES }), qa).status, NO);
+  assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": MAYBE, "2027-03-01:e": YES }), qa).status, MAYBE);
+  const r = rank(q, [person("Ana", { "2027-03-01:d": NO, "2027-03-01:e": YES })]).windows[0];
+  assert.deepEqual([r.no, r.counts[YES]], [1, 0]);
   assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES }), qa).status, BLANK);
   assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES, "2027-03-01:e": IFNEEDED }), qa).status, IFNEEDED);
 });
@@ -149,6 +184,26 @@ test("ranking: each window names the people its travel day turns into a No", () 
   assert.deepEqual(w.travelNo, ["Ana", "Bo"]);
   assert.deepEqual(w.who[NO], ["Ana", "Bo", "Dee"]);
   assert.deepEqual(rank(s, people.slice(2)).windows.find((x) => x.days[0] === "2027-03-03").travelNo, []);
+});
+
+test("extension: up to 3 days on each side, all of them kept; only for several days", () => {
+  const s = { ...base({ start: "2027-03-01", end: "2027-03-20" }), kind: "days", length: 2 };
+  const allowed = new Set(daysOf(s));
+  const free = {};
+  for (let d = "2027-03-07"; d <= "2027-03-14"; d = addDays(d, 1)) free[d] = YES;
+  const people = [person("Ana", free), person("Bo", free)];
+  const e = extension(s, { days: ["2027-03-10", "2027-03-11"] }, people, allowed);
+  assert.deepEqual(e.best, { from: "2027-03-07", to: "2027-03-14", length: 8, kept: 2, of: 2 });
+  // weekend and single-day polls never get an extension (no "↔" in the recap)
+  const we = { ...base({ start: "2027-03-05", end: "2027-03-14" }), kind: "weekend", length: 2 };
+  const all = {};
+  for (let d = "2027-03-05"; d <= "2027-03-14"; d = addDays(d, 1)) all[d] = YES;
+  for (const poll of [we, base({ start: "2027-03-05", end: "2027-03-14" })]) {
+    const w = rank(poll, [person("Ana", all), person("Bo", all)]).windows;
+    assert.ok(w.length > 0, poll.kind);
+    assert.ok(w.every((x) => x.extend === undefined), poll.kind);
+  }
+  assert.ok(rank(s, people).windows[0].extend, "several days do");
 });
 
 test("travel, half a day: neighbour parts with parts, half weight without", () => {

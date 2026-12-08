@@ -286,7 +286,7 @@ export class Store {
   /** Adds a person, or returns the one who already has this name (any case): picking a name means "this is me". */
   addPerson(pollId, input, now = Date.now()) {
     const name = cleanText(input?.name, LIMITS.name);
-    if (!name) throw new StoreError(400, name === "" ? "name_required" : "name_too_long", "name");
+    if (!name) throw new StoreError(400, name === "" || input?.name == null ? "name_required" : "name_too_long", "name");
     const travel = input?.travel ?? null;
     if (travel !== null && !TRAVELS.includes(travel)) throw new StoreError(400, "bad_travel", "travel");
     return this.tx(() => {
@@ -304,12 +304,12 @@ export class Store {
   /** Rename or change one's travel time (anyone, BRIEF D7). */
   updatePerson(pollId, personId, input, now = Date.now()) {
     return this.tx(() => {
-      this.requirePoll(pollId);
+      const poll = this.requirePoll(pollId);
       const p = this.requirePerson(pollId, personId);
       let name = p.name;
       if (input?.name !== undefined) {
         name = cleanText(input.name, LIMITS.name);
-        if (!name) throw new StoreError(400, name === "" ? "name_required" : "name_too_long", "name");
+        if (!name) throw new StoreError(400, name === "" || input.name === null ? "name_required" : "name_too_long", "name");
         const other = this.sql.personByKey.get(pollId, nameKey(name));
         if (other && Number(other.id) !== Number(p.id)) throw new StoreError(409, "name_taken", "name");
       }
@@ -318,6 +318,8 @@ export class Store {
         travel = input.travel;
         if (travel !== null && !TRAVELS.includes(travel)) throw new StoreError(400, "bad_travel", "travel");
       }
+      // nothing changes (same name, same travel): no version, no record, no page reloads
+      if (name === p.name && travel === (p.travel || null)) return { version: Number(poll.version), changed: false };
       this.sql.updatePerson.run(name, nameKey(name), travel, p.id);
       this.log(pollId, now, "person_edit", { person: Number(p.id), before: { name: p.name, travel: p.travel || null }, after: { name, travel } });
       return { version: this.touch(pollId, now) };

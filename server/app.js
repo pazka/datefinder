@@ -154,7 +154,7 @@ export function createApp({ config, store, staticFiles, log, salt, proxies, read
     },
     editPerson: async ({ req, params: [id, pid] }) => {
       const r = store.updatePerson(id, pid, await readJson(req), clock());
-      return [200, r, id, r.version];
+      return [200, { version: r.version }, id, r.changed === false ? null : r.version];
     },
     deletePerson: async ({ params: [id, pid] }) => {
       const r = store.deletePerson(id, pid, clock());
@@ -189,8 +189,8 @@ export function createApp({ config, store, staticFiles, log, salt, proxies, read
       const ids = (r?.params || []).filter((v) => v.length === 22);
       const extra = failure ? errField(failure, [req.url, pathname, ...ids]) : {};
       const event = failure ? "request_failed" : "http";
-      if (route === "/healthz" || route === "/api/polls/:id/events") log.debug(event, "request", { ...fields, ...extra });
-      else if (res.statusCode >= 500) log.error(event, "server error", { ...fields, ...extra });
+      if (res.statusCode >= 500) log.error(event, "server error", { ...fields, ...extra }); // /healthz 503 too
+      else if (route === "/healthz" || route === "/api/polls/:id/events") log.debug(event, "request", fields);
       else if (durMs > SLOW_MS) log.warn("http", "slow request", fields);
       else log.debug("http", "request", fields);
     });

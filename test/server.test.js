@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { after, before, test } from "node:test";
 
 import { EXPIRY_MS, Store } from "../server/store.js";
-import { addressKey, clientAddress, hashAddress, trustedProxies } from "../server/guard.js";
+import { RateLimiter, addressKey, clientAddress, hashAddress, trustedProxies } from "../server/guard.js";
 import { poll, start } from "./helpers.js";
 
 let s;
@@ -164,8 +164,25 @@ test("people: name and travel time are checked on add and on edit; nothing bad i
     assert.deepEqual(e.json, { error, field });
   }
   assert.deepEqual((await people()).map((p) => [p.name, p.travel]), [["Ana", "full"]]);
+  // the page's Rename sends the name alone: the travel time is kept
+  assert.equal((await edit({ name: "Maxime" })).status, 200);
+  assert.deepEqual((await people()).map((p) => [p.name, p.travel]), [["Maxime", "full"]]);
   assert.equal((await edit({ name: "Ana B", travel: null })).status, 200);
   assert.deepEqual((await people()).map((p) => [p.name, p.travel]), [["Ana B", null]]);
+  // a name of exactly 40 characters is accepted; a missing one is required, not too long
+  assert.equal((await edit({ name: "n".repeat(40) })).status, 200);
+  assert.deepEqual((await edit({ name: null })).json, { error: "name_required", field: "name" });
+  assert.deepEqual((await add({})).json, { error: "name_required", field: "name" });
+  // an edit that changes nothing moves no version and records nothing (no page reloads)
+  const version = (await s.call("GET", `/api/polls/${id}`, undefined, { as })).json.version;
+  const records = s.store.changes(id).length;
+  for (const body of [{}, { name: "n".repeat(40) }, { travel: null }]) {
+    const e = await edit(body);
+    assert.equal(e.status, 200);
+    assert.equal(e.json.version, version, JSON.stringify(body));
+  }
+  assert.equal((await s.call("GET", `/api/polls/${id}`, undefined, { as })).json.version, version);
+  assert.equal(s.store.changes(id).length, records);
 });
 
 test("writes on a poll that does not exist answer 404 poll_not_found", async () => {
@@ -484,13 +501,18 @@ async function events(url, name, count, during) {
 test("live updates: a page hears every saved change of its poll (and only of its poll)", async () => {
   const id = await newPoll({ kind: "day", start: "2027-03-01", end: "2027-03-03" });
   const other = await newPoll();
+  const as = ip();
   const got = await events(`${s.base}/api/polls/${id}/events`, "changed", 2, async () => {
-    await s.call("POST", `/api/polls/${other}/people`, { name: "elsewhere" });
-    const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Live" })).json.id;
-    await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, fill: {} });
+    await s.call("POST", `/api/polls/${other}/people`, { name: "elsewhere" }, { as });
+    const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Live" }, { as })).json.id;
+    // writes that change nothing tell nobody: the same name again, a paint with no change, an empty edit
+    await s.call("POST", `/api/polls/${id}/people`, { name: "live" }, { as });
+    await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 0, slots: ["2027-03-01"] }, { as });
+    await s.call("PATCH", `/api/polls/${id}/people/${pid}`, {}, { as });
+    await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, fill: {} }, { as });
   });
-  const v = (await s.call("GET", `/api/polls/${id}`)).json.version;
-  assert.deepEqual(got.map((e) => e.version), [v - 1, v]);
+  const v = (await s.call("GET", `/api/polls/${id}`, undefined, { as })).json.version;
+  assert.deepEqual(got.map((e) => e.version), [v - 1, v], JSON.stringify({ got, v }));
 });
 
 test("live updates: limits per address, then 429 (the page falls back to polling)", async () => {
@@ -545,6 +567,75 @@ test("live updates: closing one channel frees one place for its address, not all
     kept.forEach((c) => c.ctl.abort());
     await t.close();
   }
+});
+
+test("rate limiter: exactly `rate` actions per minute, then one more per 60/rate seconds", () => {
+  let t = 0;
+  const l = new RateLimiter(60, { now: () => t });
+  for (let i = 0; i < 60; i++) assert.equal(l.take("a"), true, `action ${i + 1}`);
+  assert.equal(l.take("a"), false, "the 61st in the same minute");
+  assert.equal(l.take("b"), true, "another address has its own bucket");
+  t += 1000;
+  assert.equal(l.take("a"), true, "one back after a second");
+  assert.equal(l.take("a"), false);
+  const small = new RateLimiter(5, { now: () => t, maxKeys: 2 });
+  small.take("x");
+  small.take("y");
+  small.take("z");
+  assert.equal(small.buckets.size, 2, "memory is bounded");
+});
+
+test("request logs: ordinary answers (2xx, 4xx) at debug only, slow ones at warn; quota_reached only for the quota", async () => {
+  const t = await start({ level: "info" });
+  try {
+    const as = "198.51.100.60";
+    const id = (await t.call("POST", "/api/polls", poll(), { as })).json.id;
+    await t.call("GET", `/api/polls/${id}`, undefined, { as });
+    await t.call("GET", "/api/polls/AAAAAAAAAAAAAAAAAAAAAA", undefined, { as });
+    await t.call("POST", "/api/polls", poll({ title: "" }), { as });
+    await t.call("POST", `/api/polls/${id}/people`, { name: "" }, { as });
+    await t.call("GET", "/healthz");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(t.lines.map((l) => `${l.level} ${l.event}`), ["info poll_created"], "at info, no request line and no quota_reached");
+  } finally {
+    await t.close();
+  }
+  // the same at debug: each request is one debug line
+  const from = s.lines.length;
+  await s.call("GET", "/api/polls/AAAAAAAAAAAAAAAAAAAAAA", undefined, { as: ip() });
+  await s.call("POST", "/api/polls", poll({ title: "" }), { as: ip() });
+  await new Promise((r) => setTimeout(r, 50));
+  const http = s.lines.slice(from).filter((l) => l.event === "http");
+  assert.deepEqual(http.map((l) => [l.level, l.status]), [["debug", 404], ["debug", 400]]);
+  assert.ok(!s.lines.slice(from).some((l) => l.event === "quota_reached"));
+  // a request over 1 s: one warn line
+  let clockMs = 0;
+  const slow = await start({ level: "info", now: () => (clockMs += 1100) });
+  try {
+    await slow.call("GET", "/api/quota", undefined, { as: "198.51.100.61" });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(slow.lines.map((l) => [l.level, l.event, l.msg, l.route]), [["warn", "http", "slow request", "/api/quota"]]);
+  } finally {
+    await slow.close();
+  }
+});
+
+test("/healthz with the database unreachable: 503, logged at error", async () => {
+  const totals = s.store.totals;
+  s.store.totals = () => {
+    throw new Error("database is locked");
+  };
+  const from = s.lines.length;
+  try {
+    const r = await s.call("GET", "/healthz");
+    assert.equal(r.status, 503);
+    assert.deepEqual(r.json, { status: "error", db: "unreachable" });
+  } finally {
+    s.store.totals = totals;
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  const errors = s.lines.slice(from).filter((l) => l.level === "error");
+  assert.deepEqual(errors.map((l) => [l.route, l.status, l.err.message]), [["/healthz", 503, "database is locked"]]);
 });
 
 test("an unexpected error answers 500 internal and is logged at error with the route, never the URL", async () => {
