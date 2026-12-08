@@ -1,0 +1,103 @@
+# Testing datefinder
+
+Three layers, all run in CI on every PR (`.github/workflows/ci.yml`). A red layer blocks the image.
+
+| Layer | Command | Proves |
+|---|---|---|
+| Unit | `node --test "test/*.test.js"` | ranking and dates (`web/js/model.js`), the API, limits, cleanup, live updates, logs |
+| Container | CI job `image` | Trivy gate, patched Node, hardened container on a volume, `server/smoke.js` capability checks, restart keeps the data |
+| Visual | `bash visual/run.sh <image>` | every use case below in a real Chrome, at 3 widths, against baselines |
+
+There is no third-party dependency, so there is nothing to install: `node` 26 is enough (`node:sqlite`
+is built in). On the owner's laptop, run the tests inside the pinned Node image
+(`docker run --rm -v "$PWD:/src" -w /src node:26.13.1-trixie-slim node --test "test/*.test.js"`).
+The Dockerfile also runs them in its build stage.
+
+## Unit tests (`test/`)
+- `model.test.js`: the pure module shared by the page and the server.
+  - Dates are plain calendar dates. The settings check covers every field (kind, length, precision, parts, range, weekdays, travel), and text is cleaned of control and bidi characters.
+  - Slots only fall on the allowed weekdays. Answers round-trip through their compact string, and quick fills and strokes only reach the poll's own slots.
+  - Ranking puts the fewest No first, then score, then fewest blanks, then the earliest date. A window counts as each person's worst day or part.
+  - Travel: with a whole day, a No on the day before or after makes the person a No. With half a day, the last or first part counts, or else the neighbour day at half weight.
+  - With several days, it shows how far the best window stretches and who drops out. The windows in the recap never overlap, and moments rank single parts of a day.
+  - Heat gives counts and a score per slot.
+- `server.test.js`: the API through a real HTTP server.
+  - Creation: the guide's settings are accepted, and anything else gets 400 with the field named.
+  - Quota and address: 5 polls per address over a rolling 2 months, counted at creation (deleting does not give one back). IPv6 counts per /64, and `X-Forwarded-For` is trusted only from the proxies.
+  - Bodies are JSON only, at most 16 KB, and bad JSON is refused.
+  - People: a name is unique whatever its case, so picking it again means "this is me". There are at most 60 people, rename and remove work, and removing someone keeps their whole line in the change record.
+  - Painting: strokes, the period fill, "only blank days", and slots outside the poll are refused.
+  - Settings: anyone can edit them. Days leaving the range are hidden, not deleted. Parts to whole day keeps the worst part, and whole day to parts copies the day.
+  - Every saved change moves the version and the expiry date. A poll without a change for 60 days is deleted with everything in it.
+  - Global caps: past the live-poll cap or the database size, creation gets 503.
+  - Rate limits per address and per minute (reads and writes).
+  - Live updates (Server-Sent Events): a page hears every change of its poll and only of its poll. The limits per address, per poll and in total are enforced.
+  - Pages: the CSP has no inline code, the robots header is noindex, unknown files get 404, unknown methods get 405.
+- `log.test.js`: the JSON log lines (startup with the config names, shutdown, errors, purge). No poll id, name, address or query string ever reaches a log. A data directory that cannot be written gives one error line and exit 1.
+
+## Container smoke (`server/smoke.js`)
+`hosh-deploy` runs this argv after every deploy (`POST_DEPLOY`), and CI runs it in the hardened container:
+- health with the database answering;
+- the page with its CSP and noindex, and the scripts and style it loads;
+- a creation refused for a missing title (so the API and its checks run, without using the quota);
+- 404 for an unknown poll and its events, no dotfile, 405 for a write on a page;
+- a database write that is rolled back.
+
+CI also restarts the container on the same volume and checks that a poll created before is still there.
+
+## Visual use cases
+Harness: `visual/`.
+- `run.sh` starts the image hardened, with a fresh volume. It raises the address quota and the rate limits for the harness only, because every case comes from the same address.
+- `shoot.mjs` drives the runner's Chrome over the DevTools protocol, with Node built-ins only.
+- `cases.mjs` holds the cases. Each one seeds its own poll through the API with fixed 2027 dates and pins "today" on the page (`localStorage df.today = 2027-01-04`).
+
+Every case runs in a fresh browser profile at **1400, 1024 and 390 px**. Desktops use the mouse; the 390 px phone uses **real touch events**. Each case checks what it did, read back from the server, before the shot is taken. The expiry line and the quota line are masked because they depend on the real date.
+
+Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made them. A wanted visual change is announced in the PR, which updates the baselines (`bash visual/run.sh <image> --update`, or from the CI log with `node visual/from-log.mjs`).
+
+| Id | Use case | How it is reached | Also checked |
+|---|---|---|---|
+| H1-home | home page (light and dark) | open `/` | |
+| H2-home-french | the app in French | the language button | page in French, choice remembered |
+| N1-guide-kind | creator guide, first step: what kind of event | "Create a poll" | |
+| N2-guide-when | dates and length for "several days" | pick Several days, + | 3 days by default, + adds one |
+| N3-guide-travel | travel question for a weekend | pick Weekend, Next, Whole day | starts on half a day, the choice changes |
+| N4-guide-title-missing | creating without a title | pick A moment, Next, Create | a moment offers 4 parts and skips travel; error shown, nothing created |
+| N5-guide-created | a poll created by the guide | A day, dates, title, description, Create | the poll page opens with the deletion warning; settings stored as chosen |
+| P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people | the 6 names offered |
+| P2-new-person | a new person | type a name, add | fills at once; same name in another case = same person |
+| P3-me | my own calendar (light and dark) | open with an identity | 84 days, brush on Available |
+| P4-paint | filling by hand | tap with Maybe; horizontal drag with Available; tap a start + long-press an end with No; tap with the eraser | each change read back from the server; the period is drawn |
+| P5-fill-sheet | the fill sheet | If needed brush, Fill | the sheet names the brush |
+| P6-quick-fill-undo | quick fills and undo | Fill all weekends (Available), Fill blank days (No), Undo | weekends filled; filled days kept; undo takes the blank fill back on the server and on screen |
+| G1-everyone | the group's calendar (light and dark) | Everyone tab | best windows marked, 5 in the recap |
+| G2-day-detail | who is free on a day | tap a day in Everyone | names under each status, Farid in "not filled in" |
+| G3-window-detail | a window of the recap | tap the first chip | the sheet names the same window |
+| G4-table | the table (light and dark) | Table tab | 6 rows x 84 days |
+| G5-fill-as-other | acting for someone else | a name in the table | the person sheet opens |
+| G6-empty-poll | a poll nobody answered | open it | "No answers yet" |
+| G7-live | live update | another device saves a fill | the page updates without a reload |
+| D1-parts | parts of the day (light and dark) | a moment poll: tap a day; Parts mode, tap the bottom band | a tap paints every part; Parts mode paints only the night |
+| D2-parts-everyone | best moment with parts | Everyone tab | the best moment is an evening |
+| E1-edit | editing the poll | Edit, new title, Save | shown and saved; the form shows the poll |
+| E2-my-travel | my own travel time | the travel select in my bar | saved for that person |
+| E3-not-found | a poll that does not exist (expired or wrong link) | open a made-up id | the message |
+
+These cases are also the tests of the page itself (`web/js/app.js` has no other test): each one
+fails on a wrong state before any picture is compared.
+
+Not covered yet:
+- the long press on a real phone (the touch events are emulated);
+- the 30 s fallback when live updates are refused;
+- rename and remove from the person sheet (the API side is covered by unit tests);
+- the share button (the clipboard needs a user gesture);
+- the 14-day warning colour (it depends on the real date);
+- the list of my polls on the home page.
+
+## Logs
+JSON lines on stdout (hosh-management AGENTS.md section 11): `ts`, `level`, `service` ("datefinder"),
+`version`, `event`, `msg`.
+- Lifecycle: one `startup` line (port, config names, counts) and one `shutdown` line. Each cleanup writes `purge_start` and `purge_done` (duration and how many polls were deleted).
+- At info: `poll_created` (kind only), `quota_reached`, `capacity_reached`, `rate_limited`, `sse_refused`; any 5xx at error.
+- Never logged: a poll id, a name, an address or a query string. Requests are not logged at info, and `/healthz` and the event streams only at debug.
+- Level: `APP_LOG_LEVEL`, default `info`.
