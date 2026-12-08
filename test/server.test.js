@@ -219,6 +219,27 @@ test("precision changes keep what they overwrite or remove in the change record 
   assert.equal(lastReplaced(), undefined);
 });
 
+test("a precision change records what it replaced for each person separately", async () => {
+  const id = await newPoll({ kind: "day", precision: "day", parts: "", start: "2027-03-01", end: "2027-03-03" });
+  const ana = (await s.call("POST", `/api/polls/${id}/people`, { name: "Ana" })).json.id;
+  const bo = (await s.call("POST", `/api/polls/${id}/people`, { name: "Bo" })).json.id;
+  const cy = (await s.call("POST", `/api/polls/${id}/people`, { name: "Cy" })).json.id; // nothing replaced: not listed
+  await s.call("POST", `/api/polls/${id}/people/${ana}/paint`, { status: 1, fill: {} });
+  await s.call("POST", `/api/polls/${id}/people/${bo}/paint`, { status: 4, fill: {} });
+  await s.call("POST", `/api/polls/${id}/people/${cy}/paint`, { status: 2, fill: {} });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "half", parts: "de" });
+  await s.call("POST", `/api/polls/${id}/people/${ana}/paint`, { status: 2, slots: ["2027-03-01:d"] });
+  await s.call("POST", `/api/polls/${id}/people/${bo}/paint`, { status: 1, slots: ["2027-03-03:d", "2027-03-03:e"] });
+  await s.call("PATCH", `/api/polls/${id}`, { precision: "day" });
+  const people = (await s.call("GET", `/api/polls/${id}`)).json.people;
+  assert.deepEqual(people.map((p) => p.answers), ["211", "441", "222"]);
+  const replaced = s.store.changes(id).find((c) => c.kind === "settings").data.replaced;
+  assert.deepEqual(replaced, [
+    { person: ana, before: { "2027-03-01": 1 } },
+    { person: bo, before: { "2027-03-03": 4 } },
+  ]);
+});
+
 test("every saved change moves the version and the expiry date", async () => {
   let t = Date.UTC(2027, 0, 1);
   const st = new Store(":memory:", { pollsPerIp: 5, livePolls: 100, maxBytes: 1e9 });
