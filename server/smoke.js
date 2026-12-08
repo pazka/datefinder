@@ -3,7 +3,8 @@
  * hardened container): `node /app/server/smoke.js http://127.0.0.1:8000`. Plain argv, no shell.
  * It proves more than a 200 without leaving anything behind (a created poll would use up the quota of
  * the loopback address and stay 60 days):
- *   health with the database reachable; the page, its strict CSP and noindex; the app's scripts and
+ *   health with the database reachable; the page, its title, its strict CSP (no unsafe-inline) and
+ *   noindex (DEPLOY.md §3a, the checks of every release); the app's scripts and
  *   style; the API parses and validates a body (a refused creation) and answers 404 for an unknown
  *   poll and its live channel; then a write round-trip in the real database file, rolled back.
  * Exit 0 when every check passes, 1 otherwise (hosh-deploy then rolls back).
@@ -36,12 +37,15 @@ await check("healthz: ok, database reachable, page present", async () => {
   must(r.status === 200 && b.status === "ok" && b.db === "ok" && b.index === true, JSON.stringify(b));
 });
 
-await check("page: html, strict CSP, noindex", async () => {
+await check("page: html, title, strict CSP (no unsafe-inline), noindex", async () => {
   const r = await get("/");
   const html = await r.text();
+  const csp = r.headers.get("content-security-policy") || "";
   must(r.status === 200 && /text\/html/.test(r.headers.get("content-type")), `status ${r.status}`);
-  must(/default-src 'self'/.test(r.headers.get("content-security-policy") || ""), "no CSP");
-  must(/noindex/.test(r.headers.get("x-robots-tag") || ""), "no X-Robots-Tag");
+  must(html.includes("<title>datefinder</title>"), "no <title>datefinder</title>");
+  must(/default-src 'self'/.test(csp), "no CSP");
+  must(!csp.includes("unsafe-inline"), "the CSP allows unsafe-inline");
+  must(r.headers.get("x-robots-tag") === "noindex, nofollow", `X-Robots-Tag ${r.headers.get("x-robots-tag")}`);
   must(html.includes('src="/js/app.js"') && html.includes('href="/css/app.css"'), "page does not load the app");
 });
 

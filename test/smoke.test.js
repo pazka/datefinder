@@ -1,0 +1,79 @@
+// The post-deploy smoke (server/smoke.js, POST_DEPLOY): its page check holds the checks DEPLOY.md §3a gives for
+// every release, and fails on a server that breaks any one of them (hosh-deploy then rolls back).
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { CSP } from "../server/app.js";
+import { start } from "./helpers.js";
+
+const SMOKE = fileURLToPath(new URL("../server/smoke.js", import.meta.url));
+const PAGE = "page: html, title, strict CSP (no unsafe-inline), noindex";
+
+let dir;
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), "datefinder-smoke-"));
+});
+after(() => rm(dir, { recursive: true, force: true }));
+
+/** Runs the smoke against `base`; returns its lines as { check: "ok" | "FAIL" } and its exit code. */
+function smoke(base) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [SMOKE, base], { env: { PATH: process.env.PATH, APP_DATA_DIR: dir } }, (err, stdout) => {
+      // a line is "ok    <check>" or "FAIL  <check>: <reason>"; a check's own name may hold ": "
+      const lines = stdout.split("\n");
+      const checks = new Proxy({}, {
+        get: (_, name) => {
+          const hit = lines.find((l) => /^(ok|FAIL) /.test(l) && (l.slice(6) === name || l.slice(6).startsWith(`${name}: `)));
+          return hit?.slice(0, 4).trim();
+        },
+      });
+      resolve({ checks, code: err ? err.code : 0, stdout });
+    });
+  });
+}
+
+test("smoke: the page check passes on the real server", async () => {
+  const s = await start();
+  try {
+    const { checks, stdout } = await smoke(s.base);
+    assert.equal(checks[PAGE], "ok", stdout);
+    assert.equal(checks["healthz: ok, database reachable, page present"], "ok", stdout);
+    assert.equal(checks["refusals: dotfiles 404, wrong method 405"], "ok", stdout);
+  } finally {
+    await s.close();
+  }
+});
+
+test("smoke: the page check fails on a CSP with unsafe-inline, a wrong title or a weaker X-Robots-Tag", async () => {
+  const good = {
+    csp: CSP,
+    robots: "noindex, nofollow",
+    html: '<!doctype html><title>datefinder</title><script type="module" src="/js/app.js"></script><link rel="stylesheet" href="/css/app.css">',
+  };
+  const broken = [
+    { ...good, csp: CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'") },
+    { ...good, html: good.html.replace("<title>datefinder</title>", "<title>datefinder beta</title>") },
+    { ...good, robots: "noindex" },
+  ];
+  for (const variant of [good, ...broken]) {
+    const fake = createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": variant.csp, "X-Robots-Tag": variant.robots });
+      res.end(variant.html);
+    });
+    await new Promise((r) => fake.listen(0, "127.0.0.1", r));
+    try {
+      const { checks, code, stdout } = await smoke(`http://127.0.0.1:${fake.address().port}`);
+      assert.equal(checks[PAGE], variant === good ? "ok" : "FAIL", `${JSON.stringify(variant)}\n${stdout}`);
+      assert.equal(code, 1, "the fake server fails the other checks, so the smoke exits 1");
+    } finally {
+      fake.closeAllConnections?.();
+      await new Promise((r) => fake.close(r));
+    }
+  }
+});

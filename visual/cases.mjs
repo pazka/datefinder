@@ -350,6 +350,62 @@ export const CASES = [
     },
   },
 
+  {
+    id: "N7-guide-options", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      const plus = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+      const created = async () => {
+        await must(p, "/^\\/p\\/[A-Za-z0-9_-]{22}$/.test(location.pathname)", "the poll was not created");
+        const id = await p.evaluate("location.pathname.slice(3)");
+        return { id, s: (await call(base, "GET", `/api/polls/${id}`)).settings };
+      };
+      // a weekend with long weekends too, its dates from the quick range "Next month"
+      await open(p, base, "/new");
+      await click(p, '[data-kind="weekend"]');
+      await click(p, "input[name=longWeekend]");
+      await must(p, "document.querySelector('input[name=longWeekend]').checked", "Long weekends too did not tick");
+      await click(p, "#change-dates");
+      await click(p, await byText(p, ".chips.quick .chip", "Next month", "t-1m"));
+      await must(p, `document.querySelector('input[name=start]').value === '${TODAY}' && document.querySelector('input[name=end]').value === '${plus(TODAY, 30)}'`, "Next month did not set the dates");
+      await click(p, "#next");
+      await click(p, "#next");
+      await p.evaluate(`(() => { const t = document.querySelector('input[name=title]'); t.value = 'Long weekend'; t.dispatchEvent(new Event('input')); return true; })()`);
+      await click(p, "#create");
+      let { s } = await created();
+      assert(s.kind === "weekend" && s.longWeekend === true && s.start === TODAY && s.end === plus(TODAY, 30), `stored ${JSON.stringify(s)}`);
+      // several days: Day and evening, without the evening, on weekdays only
+      await p.goto(`${base}/new`);
+      await must(p, ready, "guide");
+      await click(p, '[data-kind="days"]');
+      await click(p, '.choice[data-value="half"]');
+      await must(p, "document.querySelectorAll('.chips.parts .chip.on').length === 2", "Day and evening does not offer its 2 parts");
+      await click(p, await byText(p, ".chips.parts .chip", "Evening", "t-evening"));
+      await must(p, "document.querySelectorAll('.chips.parts .chip.on').length === 1", "the Evening toggle did not untick");
+      await click(p, ".chips.weekdays .chip:nth-child(6)");
+      await click(p, ".chips.weekdays .chip:nth-child(7)");
+      await must(p, "[...document.querySelectorAll('.chips.weekdays .chip')].map((c) => c.classList.contains('on') ? 1 : 0).join('') === '1111100'", "the weekday chips did not untick Saturday and Sunday");
+      await click(p, "#next");
+      await click(p, "#next");
+      await p.evaluate(`(() => { const t = document.querySelector('input[name=title]'); t.value = 'Team days'; t.dispatchEvent(new Event('input')); return true; })()`);
+      await click(p, "#create");
+      const made = await created();
+      s = made.s;
+      assert(s.kind === "days" && s.precision === "half" && s.parts === "d" && s.weekdays === "1111100", `stored ${JSON.stringify(s)}`);
+      // Edit poll: the quick range "3 months", Wednesday off, back to whole days
+      const start = s.start < TODAY ? TODAY : s.start;
+      await click(p, "#edit");
+      await click(p, await byText(p, ".chips.quick .chip", "3 months", "t-3m"));
+      await click(p, ".chips.weekdays .chip:nth-child(3)");
+      await click(p, await byText(p, ".choice", "Whole days", "t-whole"));
+      await must(p, "!document.querySelector('.chips.parts')", "Whole days still offers parts");
+      await click(p, "#save");
+      await must(p, "!document.querySelector('#save')", "the edit form did not close");
+      s = (await call(base, "GET", `/api/polls/${made.id}`)).settings;
+      assert(s.start === start && s.end === plus(start, 91) && s.weekdays === "1101100" && s.precision === "day" && s.parts === "", `saved ${JSON.stringify(s)}`);
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+
   // ---------- a poll: who are you, filling (BRIEF D7, D11) ----------
   {
     id: "P1-picker", path: "/", dark: true, mask: [".expiry"],

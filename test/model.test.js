@@ -326,6 +326,38 @@ test("travel: an answer on a day the range no longer covers (hidden by an edit) 
   assert.ok(r.every((w) => w.no === 0 && !w.travelNo.length));
 });
 
+test("travel: half a day on a poll with parts: a part the range no longer covers (hidden) does not count, before or after", () => {
+  const s = normalizeSettings({ ...defaultsFor("days", "2027-03-01"), title: "T", start: "2027-03-05", end: "2027-03-10", length: 2, precision: "half", parts: "de", travel: "half" }).value;
+  assert.deepEqual([s.precision, s.parts, s.travel], ["half", "de", "half"]);
+  const yes = {};
+  for (const d of ["05", "06", "07", "08", "09", "10"]) for (const p of "de") yes[`2027-03-${d}:${p}`] = YES;
+  const days = (r) => r.map((w) => w.days.join(" "));
+  const all = ["2027-03-05 2027-03-06", "2027-03-07 2027-03-08", "2027-03-09 2027-03-10"];
+  // the evening before the range (kept from an edit that moved the start; nobody can see or change it)
+  const before = person("Ana", { ...yes, "2027-03-04:e": NO });
+  assert.deepEqual(personInWindow(s, { days: ["2027-03-05", "2027-03-06"] }, before, new Set(daysOf(s))), { status: YES, value: 1, travelNo: false });
+  assert.deepEqual(days(rank(s, [before]).windows), all);
+  // the morning after the range (an edit that moved the end)
+  const after = person("Ana", { ...yes, "2027-03-11:d": NO });
+  assert.deepEqual(personInWindow(s, { days: ["2027-03-09", "2027-03-10"] }, after, new Set(daysOf(s))), { status: YES, value: 1, travelNo: false });
+  assert.deepEqual(days(rank(s, [after]).windows), all);
+  // control: inside the range, the same evening does count
+  const inside = person("Ana", { ...yes, "2027-03-06:e": NO });
+  assert.equal(personInWindow(s, { days: ["2027-03-07", "2027-03-08"] }, inside, new Set(daysOf(s))).travelNo, true);
+});
+
+test("settings: 'long weekends too' is kept on a weekend poll (3 days), dropped on every other kind", () => {
+  const we = normalizeSettings({ ...defaultsFor("weekend", "2027-03-01"), title: "W", longWeekend: true }).value;
+  assert.equal(we.longWeekend, true);
+  assert.equal(eventLength(we), 3);
+  assert.equal(normalizeSettings({ ...defaultsFor("weekend", "2027-03-01"), title: "W" }).value.longWeekend, false);
+  assert.equal(normalizeSettings({ ...defaultsFor("weekend", "2027-03-01"), title: "W", longWeekend: false }).value.longWeekend, false);
+  for (const kind of ["moment", "day", "days"]) {
+    const v = normalizeSettings({ ...defaultsFor(kind, "2027-03-01"), title: "W", longWeekend: true }).value;
+    assert.equal(v.longWeekend, false, kind);
+  }
+});
+
 test("settings: numbers must be whole; a non-text name or title is missing, not too long", () => {
   const days = { ...defaultsFor("days", "2027-03-01"), title: "T" };
   for (const length of [2.5, "2.5", null, 0, 32]) assert.deepEqual(normalizeSettings({ ...days, length }), { ok: false, field: "length", error: "bad_length" }, String(length));

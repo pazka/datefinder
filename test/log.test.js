@@ -77,7 +77,9 @@ test("the server's startup, purge and shutdown lines; nothing about who or which
     assert.equal(startup.version, "v1.2.3");
     assert.equal(startup.port, port);
     assert.equal(startup.data_dir_writable, true);
-    assert.ok(startup.config.includes("APP_DATA_DIR"));
+    // the names that are set, exactly; never a value (the version is a field of its own)
+    assert.deepEqual([...startup.config].sort(), ["APP_DATA_DIR", "APP_HOST", "APP_PORT", "APP_PURGE_EVERY_S", "APP_VERSION", "LOG_LEVEL"]);
+    assert.ok(!JSON.stringify(startup.config).includes("127.0.0.1"));
     assert.ok(!JSON.stringify(startup).includes(dir) || startup.data_dir === dir); // the data dir path only as data_dir
     const purge = p.lines.find((l) => l.event === "purge_done");
     assert.equal(typeof purge.dur_ms, "number");
@@ -90,7 +92,8 @@ test("the server's startup, purge and shutdown lines; nothing about who or which
     const { id } = await (await fetch(`${base}/api/polls`, { method: "POST", headers, body: JSON.stringify(poll({ title: "Secret party" })) })).json();
     const person = await (await fetch(`${base}/api/polls/${id}/people`, { method: "POST", headers, body: JSON.stringify({ name: "Marguerite" }) })).json();
     await fetch(`${base}/api/polls/${id}/people/${person.id}/paint`, { method: "POST", headers, body: JSON.stringify({ status: 1, fill: {} }) });
-    await fetch(`${base}/api/polls/${id}?x=1`);
+    const traced = await fetch(`${base}/api/polls/${id}?x=1`, { headers: { "X-Request-Id": "log-test-1" } });
+    assert.equal(traced.headers.get("x-request-id"), "log-test-1");
     await fetch(`${base}/healthz`);
     p.child.kill("SIGTERM");
     assert.equal(await p.exited, 0);
@@ -103,6 +106,7 @@ test("the server's startup, purge and shutdown lines; nothing about who or which
     const created = p.lines.find((l) => l.event === "poll_created");
     assert.equal(created.kind, "days");
     const req = p.lines.find((l) => l.event === "http" && l.route === "/api/polls/:id");
+    assert.equal(req.req_id, "log-test-1", "the caller's X-Request-Id does not reach the log line");
     assert.deepEqual(Object.keys(req).sort(), ["dur_ms", "event", "level", "method", "msg", "req_id", "route", "service", "status", "ts", "version"].sort());
     assert.equal(p.lines.find((l) => l.route === "/healthz").level, "debug");
   } finally {

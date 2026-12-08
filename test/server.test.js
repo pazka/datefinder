@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { after, before, test } from "node:test";
 
+import { CSP, requestId } from "../server/app.js";
 import { EXPIRY_MS, Store } from "../server/store.js";
 import { RateLimiter, addressKey, clientAddress, hashAddress, trustedProxies } from "../server/guard.js";
 import { poll, start } from "./helpers.js";
@@ -721,6 +722,87 @@ test("pages, headers and refusals", async () => {
   assert.equal(h.json.db, "ok");
   assert.equal(h.json.index, true);
   assert.equal(typeof h.json.polls, "number");
+});
+
+test("every answer carries the security headers by their literal value; the CSP has no unsafe-inline", async () => {
+  const id = await newPoll();
+  const expected = {
+    "x-robots-tag": "noindex, nofollow",
+    "x-frame-options": "DENY",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+    "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
+  };
+  // pages, an API answer, a refusal, a static file and /healthz: the same headers on each
+  for (const path of ["/", "/new", `/p/${id}`, `/api/polls/${id}`, "/api/polls/AAAAAAAAAAAAAAAAAAAAAA", "/.env", "/js/app.js", "/healthz"]) {
+    const r = await s.call("GET", path);
+    for (const [k, v] of Object.entries(expected)) assert.equal(r.headers.get(k), v, `${path} ${k}`);
+    const csp = r.headers.get("content-security-policy");
+    assert.equal(csp, CSP, path);
+    assert.ok(!csp.includes("unsafe-inline") && !csp.includes("unsafe-eval"), path);
+    assert.match(csp, /(^|; )default-src 'self'(;|$)/);
+    assert.match(csp, /(^|; )script-src 'self'(;|$)/);
+    assert.match(csp, /(^|; )style-src 'self'(;|$)/);
+    assert.match(csp, /(^|; )connect-src 'self'(;|$)/);
+    assert.match(csp, /(^|; )frame-ancestors 'none'(;|$)/);
+  }
+  const page = await s.call("GET", "/");
+  assert.ok(page.text.includes("<title>datefinder</title>"));
+  // robots.txt and the icon: their own types, nosniff
+  const robots = await s.call("GET", "/robots.txt");
+  assert.equal(robots.status, 200);
+  assert.equal(robots.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.match(robots.text, /Disallow: \//);
+  const icon = await s.call("GET", "/img/icon.svg");
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get("content-type"), "image/svg+xml");
+  assert.match(icon.text, /<svg/);
+  assert.equal(icon.headers.get("x-content-type-options"), "nosniff");
+});
+
+test("the request id (AGENTS.md section 11): the caller's X-Request-Id is kept, returned and logged; anything else is replaced", async () => {
+  s.lines.length = 0;
+  let r = await s.call("GET", "/", undefined, { headers: { "X-Request-Id": "qa-trace-1" } });
+  assert.equal(r.headers.get("x-request-id"), "qa-trace-1");
+  r = await s.call("GET", "/api/quota", undefined, { headers: { "X-Request-Id": "api.trace:2" } });
+  assert.equal(r.headers.get("x-request-id"), "api.trace:2");
+  r = await s.call("GET", "/", undefined, { headers: { "X-Request-Id": "bad id/with spaces" } });
+  assert.match(r.headers.get("x-request-id"), /^[0-9a-f-]{36}$/);
+  r = await s.call("GET", "/");
+  assert.match(r.headers.get("x-request-id"), /^[0-9a-f-]{36}$/);
+  await new Promise((res) => setTimeout(res, 30));
+  const first = s.lines.find((l) => l.req_id === "qa-trace-1");
+  assert.ok(first, "the caller's id does not reach the log line");
+  assert.deepEqual({ method: first.method, route: first.route, status: first.status }, { method: "GET", route: "/", status: 200 });
+  assert.ok(s.lines.some((l) => l.req_id === "api.trace:2" && l.route === "/api/quota"));
+  assert.equal(requestId("abc-1"), "abc-1");
+  assert.equal(requestId(["a1", "b2"]), "a1");
+  assert.equal(requestId("x".repeat(128)), "x".repeat(128));
+  assert.match(requestId("x".repeat(129)), /^[0-9a-f-]{36}$/);
+  assert.match(requestId(undefined), /^[0-9a-f-]{36}$/);
+});
+
+test("a URL that cannot be parsed answers 400 bad_url (JSON), logged without the path", async () => {
+  s.lines.length = 0;
+  // `//` is a valid request target for HTTP but not a path the URL parser accepts on its own
+  const { port } = new URL(s.base);
+  const res = await new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path: "//", method: "GET" }, (r) => {
+      let body = "";
+      r.on("data", (c) => (body += c));
+      r.on("end", () => resolve({ status: r.statusCode, body, type: r.headers["content-type"], robots: r.headers["x-robots-tag"] }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(res.status, 400);
+  assert.match(res.type, /application\/json/);
+  assert.deepEqual(JSON.parse(res.body), { error: "bad_url" });
+  assert.equal(res.robots, "noindex, nofollow");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(s.lines.map((l) => [l.level, l.status, l.route]), [["debug", 400, "(invalid)"]]);
 });
 
 test("painting refuses a status that is not a whole number 0..4, and a fill that is not an object (400, never 500)", async () => {

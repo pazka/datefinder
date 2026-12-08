@@ -15,10 +15,10 @@ The Dockerfile also runs them in its build stage.
 
 ## Unit tests (`test/`)
 - `model.test.js`: the pure module shared by the page and the server.
-  - Dates are plain calendar dates. The settings check covers every field (kind, length, precision, parts, range, weekdays, travel), and text is cleaned of control and bidi characters.
+  - Dates are plain calendar dates. The settings check covers every field (kind, length, precision, parts, range, weekdays, travel), and text is cleaned of control and bidi characters. "Long weekends too" is kept on a weekend poll (3 days) and dropped on every other kind.
   - Slots only fall on the allowed weekdays. Answers round-trip through their compact string, and quick fills and strokes only reach the poll's own slots.
   - Ranking puts the fewest No first, then score, then fewest blanks, then the earliest date. A window counts as each person's worst day or part (wherever the worst part is in the day). Only several-day polls get a stretch, up to 3 days on each side.
-  - Travel: with a whole day, a No on the day before or after makes the person a No, and each window names the people its travel day turns into a No. With half a day, the last or first part counts, or else the neighbour day at half weight.
+  - Travel: an answer on a day or part the range no longer covers (hidden by an edit) never counts, for a whole travel day or half a day with parts. With a whole day, a No on the day before or after makes the person a No, and each window names the people its travel day turns into a No. With half a day, the last or first part counts, or else the neighbour day at half weight.
   - With several days, it shows how far the best window stretches and who drops out. The windows in the recap never overlap, and moments rank single parts of a day.
   - Heat gives counts and a score per slot.
   - Suggested dates (D26): around a date ± the flexibility, stretched by the event's length, never before today, at least length + 1 week, always a valid range.
@@ -37,13 +37,16 @@ The Dockerfile also runs them in its build stage.
   - Past the database size, nobody new can be added to a poll (an existing name still answers).
   - Live updates (Server-Sent Events): a page hears every change of its poll and only of its poll. The limits per address, per poll and in total are each enforced (429, logged), and closing a channel frees exactly one place for its address.
   - Pages: the CSP has no inline code, the robots header is noindex, unknown files get 404, unknown methods get 405 (an API route asked with another method too, and `/healthz`).
+  - Every answer (pages, API, refusals, static files, `/healthz`) carries each security header by its literal value, and the CSP is exactly the server's, without `unsafe-inline` or `unsafe-eval`. `robots.txt` is `text/plain`, the icon `image/svg+xml` with `nosniff`. `GET //` answers 400 `bad_url`.
+  - The request id (AGENTS.md §11): a valid `X-Request-Id` of the caller (1 to 128 safe characters, the first of several) is kept, returned and logged; anything else is replaced by a UUID.
   - An unexpected error answers 500 `internal` and writes one `error` line with the route and the error, with the URL and the poll id hidden.
-- `log.test.js`: the JSON log lines (startup with the config names, shutdown, errors, purge at start and again on its timer). No poll id, name, address or query string ever reaches a log. A data directory that cannot be written gives one error line and exit 1.
+- `log.test.js`: the JSON log lines (startup with exactly the config names that are set, never a value; the caller's request id on its request line; shutdown, errors, purge at start and again on its timer). No poll id, name, address or query string ever reaches a log. A data directory that cannot be written gives one error line and exit 1.
+- `smoke.test.js`: the post-deploy smoke passes its page check on the real server, and fails it on a server whose CSP allows `unsafe-inline`, whose title is not `datefinder`, or whose `X-Robots-Tag` is weaker than `noindex, nofollow` (DEPLOY.md §3a).
 
 ## Container smoke (`server/smoke.js`)
 `hosh-deploy` runs this argv after every deploy (`POST_DEPLOY`), and CI runs it in the hardened container:
 - health with the database answering;
-- the page with its CSP and noindex, and the scripts and style it loads;
+- the page: its title `datefinder`, a CSP without `unsafe-inline`, `X-Robots-Tag: noindex, nofollow` exactly (DEPLOY.md §3a), and the scripts and style it loads;
 - a creation refused for a missing title (so the API and its checks run, without using the quota);
 - 404 for an unknown poll and its events, no dotfile, 405 for a write on a page;
 - a database write that is rolled back.
@@ -71,6 +74,7 @@ Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made
 | N4-guide-title-missing | creating without a title | pick A moment, Next, Create | a moment offers 4 parts and skips travel; error shown, nothing created |
 | N5-guide-created | a poll created by the guide | A day, Change dates, dates, title, description, Create | "any time soon" suggests today → +3 months with the dates folded; the poll page opens with the deletion warning; settings stored as chosen |
 | N6-guide-around | suggested dates around a date (D26) | Several days, + +, Around a date 15 Jul 2027, give or take 2 weeks, −, Change dates, a hand-set end, +, −, 2 months, Create | the suggestion follows the date, the flexibility and the length; a hand-set date is kept until another choice, also through a length change; the stored range is the suggestion |
+| N7-guide-options | the guide's and Edit poll's settings | Weekend, Long weekends too, Change dates, Next month, Create; Several days, Day and evening, untick Evening, untick Sat and Sun, Create; Edit, 3 months, untick Wed, Whole days, Save | each poll read back from the server: `longWeekend: true` and a one-month range; `precision: half`, `parts: d`, `weekdays: 1111100`; after the edit a 3-month range from today, `weekdays: 1101100`, whole days |
 | P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people as Ana, then "change" next to my name | back to the 6 names; the page forgets who I was |
 | P2-new-person | a new person | type a name, add | fills at once; same name in another case = same person |
 | P3-me | my own calendar (light and dark) | open a poll, pick Ana in "Who are you?" | Ana's 84 days, brush on Available; the page remembers Ana; no new person is created |
