@@ -50,26 +50,41 @@ test("smoke: the page check passes on the real server", async () => {
   }
 });
 
-test("smoke: the page check fails on a CSP with unsafe-inline, a wrong title or a weaker X-Robots-Tag", async () => {
+test("smoke: the health and page checks fail on a server that breaks any one of their rules", async () => {
+  const HEALTH = "healthz: ok, database reachable, page present";
   const good = {
+    health: 200,
+    page: 200,
     csp: CSP,
     robots: "noindex, nofollow",
     html: '<!doctype html><title>datefinder</title><script type="module" src="/js/app.js"></script><link rel="stylesheet" href="/css/app.css">',
   };
-  const broken = [
-    { ...good, csp: CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'") },
-    { ...good, html: good.html.replace("<title>datefinder</title>", "<title>datefinder beta</title>") },
-    { ...good, robots: "noindex" },
+  // [what is broken, the server, the expected result of the health check and of the page check]
+  const cases = [
+    ["nothing", good, "ok", "ok"],
+    ["CSP with unsafe-inline", { ...good, csp: CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'") }, "ok", "FAIL"],
+    ["no CSP at all", { ...good, csp: null }, "ok", "FAIL"],
+    ["another title", { ...good, html: good.html.replace("<title>datefinder</title>", "<title>datefinder beta</title>") }, "ok", "FAIL"],
+    ["a weaker X-Robots-Tag", { ...good, robots: "noindex" }, "ok", "FAIL"],
+    ["the page answers 500", { ...good, page: 500 }, "ok", "FAIL"],
+    ["/healthz answers 503 with an ok body", { ...good, health: 503 }, "FAIL", "ok"],
   ];
-  for (const variant of [good, ...broken]) {
+  for (const [what, v, health, page] of cases) {
     const fake = createServer((req, res) => {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": variant.csp, "X-Robots-Tag": variant.robots });
-      res.end(variant.html);
+      if (req.url === "/healthz") {
+        res.writeHead(v.health, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ status: "ok", db: "ok", index: true }));
+      }
+      const headers = { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": v.robots };
+      if (v.csp) headers["Content-Security-Policy"] = v.csp;
+      res.writeHead(req.url === "/" ? v.page : 404, headers);
+      res.end(v.html);
     });
     await new Promise((r) => fake.listen(0, "127.0.0.1", r));
     try {
       const { checks, code, stdout } = await smoke(`http://127.0.0.1:${fake.address().port}`);
-      assert.equal(checks[PAGE], variant === good ? "ok" : "FAIL", `${JSON.stringify(variant)}\n${stdout}`);
+      assert.equal(checks[HEALTH], health, `${what}: health\n${stdout}`);
+      assert.equal(checks[PAGE], page, `${what}: page\n${stdout}`);
       assert.equal(code, 1, "the fake server fails the other checks, so the smoke exits 1");
     } finally {
       fake.closeAllConnections?.();
