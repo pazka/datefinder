@@ -120,7 +120,8 @@ input:not([type=checkbox]), textarea, select {
   border: 0; border-bottom: 3px solid var(--ink); background: var(--paper-2); padding: 10px 12px; font-weight: 600; border-radius: 0; width: 100%;
 }
 textarea { resize: vertical; min-height: 96px; }
-.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.row2 > *, .row2 input { min-width: 0; max-width: 100%; }
 .check { display: flex; gap: 10px; align-items: center; font-weight: 700; margin-bottom: 16px; }
 .check input { width: 22px; height: 22px; accent-color: var(--hero); }
 
@@ -130,6 +131,8 @@ textarea { resize: vertical; min-height: 96px; }
 .chip.on { background: var(--hero); color: #fff; }
 .chips.quick { margin: -6px 0 16px; }
 .chips.flex .chip { padding: 0 12px; }
+.around { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.around > .field:first-child { flex: 0 1 220px; min-width: 0; }
 .suggest { background: var(--recap); color: var(--recap-ink); padding: 12px 14px; margin: 0 0 16px; }
 .suggest p { margin: 0 0 6px; font-weight: 700; }
 .suggest .links { display: flex; gap: 18px; flex-wrap: wrap; }
@@ -171,6 +174,7 @@ textarea { resize: vertical; min-height: 96px; }
 /* ---------- recap ---------- */
 .recap { list-style: none; display: flex; gap: 6px; overflow-x: auto; margin: 0; padding: 0 0 4px; scroll-snap-type: x mandatory; }
 .recap li { flex: 0 0 auto; scroll-snap-align: start; }
+@media (min-width: 900px) { .recap { flex-wrap: wrap; overflow-x: visible; } }
 .win { border: 0; text-align: left; background: rgba(255,255,255,.6); color: var(--recap-ink); padding: 10px 12px 10px 10px; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; min-width: 190px; }
 @media (prefers-color-scheme: dark) { .win { background: rgba(255,255,255,.08); } }
 .win.first { background: var(--yes); color: #fff; }

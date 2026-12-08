@@ -296,7 +296,7 @@ function roughlyFields(g, s, setW, setRange) {
     h("div", { class: "field" }, h("span", { text: t("roughly") }),
       choice([["any", t("anySoon")], ["around", t("aroundDate")]], w.mode, (mode) => setW({ mode, custom: false }), "compact")),
     w.mode === "around"
-      ? h("div", { class: "row2" },
+      ? h("div", { class: "around" },
         h("label", { class: "field" }, h("span", { text: t("around") }),
           h("input", { type: "date", name: "around", value: w.around, min: today(), onchange: (e) => e.target.value && setW({ around: e.target.value, custom: false }) })),
         h("div", { class: "field" }, h("span", { text: t("giveOrTake") }),
