@@ -1,0 +1,10 @@
+.git
+.github
+*.log
+.env
+.env.*
+*.env
+docs
+visual
+data
+*.sqlite3*

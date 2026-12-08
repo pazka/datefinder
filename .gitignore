@@ -1,0 +1,12 @@
+*.env
+.env
+!.env.example
+docker-compose.yml
+data/
+*.sqlite3
+*.sqlite3-*
+*.db
+node_modules/
+visual/out/
+*.br
+*.gz
