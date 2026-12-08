@@ -262,6 +262,11 @@ export const CASES = [
       await click(p, '[data-kind="weekend"]');
       await click(p, "#next");
       await must(p, "document.querySelector('main').dataset.step === 'travel'", "no travel step for a weekend");
+      // Back returns to the dates, with the weekend kept; Next comes back here
+      await click(p, await byText(p, ".actions .btn.ghost", "Back", "t-back"));
+      await must(p, "document.querySelector('main').dataset.step === 'when' && !!document.querySelector('#next')", "Back did not return to the dates");
+      await click(p, "#next");
+      await must(p, "document.querySelector('main').dataset.step === 'travel'", "Next after Back did not come back to the travel step");
       await must(p, "document.querySelector('.choice.on').dataset.value === 'half'", "a weekend does not start with half a day of travel");
       await click(p, '.choice[data-value="full"]');
       await must(p, "document.querySelector('.choice.on').dataset.value === 'full'", "the choice did not change");
@@ -322,6 +327,11 @@ export const CASES = [
       await click(p, "#change-dates");
       await p.evaluate(`(() => { const el = document.querySelector('input[name=end]'); el.value = '2027-08-31'; el.dispatchEvent(new Event('change')); return true; })()`);
       await must(p, "/Your dates: 1 July 2027 to 31 August 2027/.test(document.querySelector('.suggest').textContent) && !!document.querySelector('#use-suggestion')", "a hand-set date is not kept");
+      // ... also when the length changes (D26): one day more, one day less, the dates stay
+      await click(p, ".stepper button:last-child");
+      await must(p, "document.querySelector('output[name=length]').textContent === '5' && /Your dates: 1 July 2027 to 31 August 2027/.test(document.querySelector('.suggest').textContent)", "a length change replaced the hand-set dates");
+      await click(p, ".stepper button:first-child");
+      await must(p, "document.querySelector('output[name=length]').textContent === '4' && /Your dates: 1 July 2027 to 31 August 2027/.test(document.querySelector('.suggest').textContent)", "a length change replaced the hand-set dates");
       await click(p, '[data-flex="m2"]');
       await must(p, "/from 15 May 2027 to 17 September 2027/.test(document.querySelector('.suggest').textContent)", "changing the flexibility should suggest again");
       await click(p, "#next");
@@ -344,9 +354,14 @@ export const CASES = [
   {
     id: "P1-picker", path: "/", dark: true, mask: [".expiry"],
     steps: async (p, base) => {
-      const { id } = await seedTrip(base);
-      await open(p, base, `/p/${id}`);
-      await must(p, "document.querySelectorAll('.chips.names .chip').length === 6", "the 6 names are not offered");
+      const { id, pids } = await seedTrip(base);
+      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Ana } });
+      await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana'", "Ana is not filling");
+      // "change" next to my name: back to "Who are you?", and the page forgets who I was
+      await click(p, await byText(p, ".mebar button", "change", "t-change"));
+      await must(p, "document.querySelectorAll('.chips.names .chip').length === 6 && !document.querySelector('.mebar')", "the 6 names are not offered");
+      assert(await p.evaluate(`localStorage.getItem("df.me.${id}") === null`), "the page still remembers Ana");
+      await p.evaluate("scrollTo(0, 0)");
     },
   },
   {
@@ -369,8 +384,13 @@ export const CASES = [
     id: "P3-me", path: "/", dark: true, mask: [".expiry"],
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
-      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Ana } });
+      await open(p, base, `/p/${id}`);
+      // "Who are you?": picking my name is enough (no new person), and the page remembers it
+      await click(p, await byText(p, ".chips.names .chip", "Ana", "t-ana"));
       await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && document.querySelectorAll('.mode-me .day.on').length === 84", "Ana's calendar is not shown");
+      assert(await p.evaluate(`JSON.parse(localStorage.getItem("df.me.${id}")) === ${pids.Ana}`), "the page does not remember Ana");
+      assert((await call(base, "GET", `/api/polls/${id}`)).people.length === 6, "picking a name created a person");
+      await p.evaluate("scrollTo(0, 0)");
       await must(p, "document.querySelector('.brush.on')?.dataset.status === '1'", "the brush does not start on Available");
     },
   },
@@ -378,11 +398,26 @@ export const CASES = [
     id: "P4-paint", path: "/", mask: [".expiry", "#toast"],
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
+      // keep a handle on the page's live channel, to replay an announcement in a chosen order
+      await p.send("Page.addScriptToEvaluateOnNewDocument", { source: "(() => { const ES = window.EventSource; window.__es = []; window.EventSource = class extends ES { constructor(...a) { super(...a); window.__es.push(this); } }; })();" });
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
       // a tap paints one day with the brush
       await click(p, '.brush[data-status="2"]');
       await press(p, day("2027-01-13"), 60);
       await serverHas(base, id, "Farid", { "2027-01-13": 2 }, "a tap did not save Maybe");
+      // the announcement of our own save can also come AFTER its answer (slow network): the page,
+      // already at that version, must not rebuild itself; a newer version is loaded
+      await sleep(600);
+      const rendersNow = () => p.evaluate("Number(document.documentElement.dataset.renders)");
+      const announce = (v) => p.evaluate(`(() => { window.__es.at(-1).dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ version: ${v} }) })); return true; })()`);
+      const own = (await call(base, "GET", `/api/polls/${id}`)).version;
+      const r0 = await rendersNow();
+      await announce(own);
+      await sleep(600);
+      assert(r0 === await rendersNow(), "the late announcement of our own save rebuilt the page");
+      await announce(own + 1);
+      await must(p, `Number(document.documentElement.dataset.renders) > ${r0}`, "an announced newer version was not loaded (the replay does not reach the page)");
+      await sleep(300);
       // a horizontal drag paints every day it crosses (Mon 18 → Thu 21)
       await click(p, '.brush[data-status="1"]');
       // the answer of the save is held 300 ms, so the live update of our own save arrives first (as on a
@@ -427,11 +462,24 @@ export const CASES = [
     },
   },
   {
-    id: "P5-fill-sheet", path: "/", mask: [".expiry"],
+    id: "P5-fill-sheet", path: "/", mask: [".expiry", "#toast"],
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
       await click(p, '.brush[data-status="3"]');
+      // Fill weekdays: Monday to Friday only, then undo
+      await click(p, "#fill");
+      await click(p, "#fill-weekdays");
+      await serverHas(base, id, "Farid", { "2027-01-04": 3, "2027-01-08": 3, "2027-01-09": 0, "2027-01-10": 0, "2027-03-26": 3, "2027-03-27": 0 }, "Fill weekdays did not fill Monday to Friday only");
+      await click(p, "#undo");
+      await serverHas(base, id, "Farid", { "2027-01-04": 0, "2027-03-26": 0 }, "undo did not take the weekday fill back");
+      // the x closes the sheet without filling anything
+      await click(p, "#fill");
+      await must(p, "!!document.querySelector('.sheet')", "the fill sheet did not open");
+      await click(p, ".sheet .x");
+      await must(p, "!document.querySelector('.sheet')", "the x did not close the sheet");
+      await serverHas(base, id, "Farid", { "2027-01-04": 0, "2027-01-09": 0 }, "closing the sheet filled something");
+      await p.evaluate("scrollTo(0, 0)");
       await click(p, "#fill");
       await must(p, "/If needed/.test(document.querySelector('.sheet h3')?.textContent || '')", "the fill sheet does not name the brush");
     },
@@ -462,15 +510,23 @@ export const CASES = [
     id: "P7-rename-remove", path: "/", mask: [".expiry", "#toast"],
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
-      const asked = p.dialogs((d) => (d.type === "prompt" ? { accept: true, promptText: "Anaïs" } : { accept: true }));
+      let prompts = 0;
+      const asked = p.dialogs((d) => (d.type === "prompt" ? (prompts++ ? { accept: true, promptText: "Anaïs" } : { accept: false }) : { accept: true }));
       try {
         await open(p, base, `/p/${id}`, { me: { id, pid: pids.Ana } });
         await call(base, "PATCH", `/api/polls/${id}/people/${pids.Ana}`, { travel: "full" });
         await must(p, "document.querySelector('select[name=travel]')?.value === 'full'", "the page did not load my travel time");
+        // Rename, then Cancel in the prompt: nothing is sent, nothing changes, no error
+        const version = (await call(base, "GET", `/api/polls/${id}`)).version;
+        await click(p, await byText(p, ".mebar button", "Rename", "t-rename0"));
+        await sleep(500);
+        assert(asked.seen.length === 1 && asked.seen[0].type === "prompt", "Rename did not ask for a name");
+        assert((await call(base, "GET", `/api/polls/${id}`)).version === version, "cancelling the prompt saved something");
+        await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && !document.querySelector('.error, .toast.error, #toast.error')", "cancelling the prompt changed the name or showed an error");
         // Rename in my bar: a prompt with my name; the page sends the name alone, my travel time stays
         await click(p, await byText(p, ".mebar button", "Rename", "t-rename"));
         await must(p, "document.querySelector('.mebar strong')?.textContent === 'Anaïs'", "the new name is not shown");
-        assert(asked.seen[0]?.type === "prompt" && asked.seen[0].defaultPrompt === "Ana", "the prompt does not offer the current name");
+        assert(asked.seen[1]?.type === "prompt" && asked.seen[1].defaultPrompt === "Ana", "the prompt does not offer the current name");
         const me = (await call(base, "GET", `/api/polls/${id}`)).people.find((x) => x.id === pids.Ana);
         assert(me.name === "Anaïs" && me.travel === "full", `saved as ${JSON.stringify(me)}`);
         // Remove someone from their sheet (Table, their name), after a confirmation naming them
@@ -479,7 +535,7 @@ export const CASES = [
         await must(p, "document.querySelector('.sheet h3')?.textContent === 'Emma'", "Emma's sheet did not open");
         await click(p, ".sheet .btn.danger");
         await must(p, `${tabCount(5)} && !document.querySelector('.sheet')`, "Emma is still listed");
-        assert(asked.seen[1]?.type === "confirm" && asked.seen[1].message.includes("Emma"), "the removal was not confirmed first");
+        assert(asked.seen[2]?.type === "confirm" && asked.seen[2].message.includes("Emma"), "the removal was not confirmed first");
         const names = (await call(base, "GET", `/api/polls/${id}`)).people.map((x) => x.name);
         assert(!names.includes("Emma") && names.length === 5, `server still has ${names}`);
       } finally {
@@ -627,6 +683,25 @@ export const CASES = [
 
   // ---------- parts of the day (BRIEF D5) ----------
   {
+    id: "G9-window-stretch", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      // 2 days wanted; both are free 12-15 Jan, Bo cannot on the 11th or the 16th
+      const { id } = await call(base, "POST", "/api/polls", { title: "Weekend away", kind: "days", length: 2, precision: "day", start: "2027-01-04", end: "2027-01-31", weekdays: "1111111", travel: "none" });
+      const { id: a } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Ana" });
+      const { id: b } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
+      const free = ["2027-01-12", "2027-01-13", "2027-01-14", "2027-01-15"];
+      await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 1, slots: [...free, "2027-01-16"] });
+      await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 2, slots: ["2027-01-11"] });
+      await call(base, "POST", `/api/polls/${id}/people/${b}/paint`, { status: 1, slots: free });
+      await call(base, "POST", `/api/polls/${id}/people/${b}/paint`, { status: 4, slots: ["2027-01-16"] });
+      await open(p, base, `/p/${id}`);
+      await click(p, ".win.first");
+      await must(p, "/Tue 12 Jan/.test(document.querySelector('.sheet h3')?.textContent || '')", "the best window is not 12-13 Jan");
+      await must(p, "/Can stretch to 4 days for all 2 \\(Tue 12 Jan → Fri 15 Jan\\)/.test(document.querySelector('.sheet .extend')?.textContent || '')", "the window detail does not say how far it can stretch");
+      await must(p, "[...document.querySelectorAll('.sheet p.muted')].some((e) => /Sat 16 Jan: Bo cannot/.test(e.textContent)) && [...document.querySelectorAll('.sheet p.muted')].some((e) => /Mon 11 Jan: Bo cannot/.test(e.textContent))", "the window detail does not say who drops out on each side");
+    },
+  },
+  {
     id: "D1-parts", path: "/", dark: true, mask: [".expiry", "#toast"],
     steps: async (p, base) => {
       const { id } = await call(base, "POST", "/api/polls", {
@@ -683,7 +758,15 @@ export const CASES = [
     steps: async (p, base) => {
       const { id } = await seedTrip(base);
       await open(p, base, `/p/${id}`);
+      // Cancel leaves the poll as it was, on the page and on the server
+      const version = (await call(base, "GET", `/api/polls/${id}`)).version;
       await click(p, "#edit");
+      await p.evaluate(`(() => { const t = document.querySelector('input[name=title]'); t.value = 'Not this one'; t.dispatchEvent(new Event('input')); return true; })()`);
+      await click(p, await byText(p, ".actions .btn.ghost", "Cancel", "t-cancel"));
+      await must(p, "!document.querySelector('input[name=title]') && document.querySelector('.poll-title')?.textContent === 'Ski trip with the team'", "Cancel did not close the form, or kept the typed title");
+      assert((await call(base, "GET", `/api/polls/${id}`)).version === version, "Cancel saved something");
+      await click(p, "#edit");
+      await must(p, "document.querySelector('input[name=title]')?.value === 'Ski trip with the team'", "the form kept the cancelled title");
       await p.evaluate(`(() => { const t = document.querySelector('input[name=title]'); t.value = 'Ski trip 2027'; t.dispatchEvent(new Event('input')); return true; })()`);
       await click(p, "#save");
       await must(p, "document.querySelector('.poll-title')?.textContent === 'Ski trip 2027'", "the new title is not shown");

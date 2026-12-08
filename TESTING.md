@@ -67,17 +67,17 @@ Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made
 | H3-my-polls | my polls on this device | open two polls, then `/`; open one from the list; × on the other | both listed, last seen first; the link opens the poll; × forgets it on this device only (the poll stays on the server) |
 | N1-guide-kind | creator guide, first step: what kind of event | "Create a poll" | |
 | N2-guide-when | dates and length for "several days" | pick Several days, + | 3 days by default, + adds one |
-| N3-guide-travel | travel question for a weekend | pick Weekend, Next, Whole day | starts on half a day, the choice changes |
+| N3-guide-travel | travel question for a weekend | pick Weekend, Next, Back, Next, Whole day | Back returns to the dates and Next comes back; starts on half a day, the choice changes |
 | N4-guide-title-missing | creating without a title | pick A moment, Next, Create | a moment offers 4 parts and skips travel; error shown, nothing created |
 | N5-guide-created | a poll created by the guide | A day, Change dates, dates, title, description, Create | "any time soon" suggests today → +3 months with the dates folded; the poll page opens with the deletion warning; settings stored as chosen |
-| N6-guide-around | suggested dates around a date (D26) | Several days, + +, Around a date 15 Jul 2027, give or take 2 weeks, −, Change dates, a hand-set end, 2 months, Create | the suggestion follows the date, the flexibility and the length; a hand-set date is kept until another choice; the stored range is the suggestion |
-| P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people | the 6 names offered |
+| N6-guide-around | suggested dates around a date (D26) | Several days, + +, Around a date 15 Jul 2027, give or take 2 weeks, −, Change dates, a hand-set end, +, −, 2 months, Create | the suggestion follows the date, the flexibility and the length; a hand-set date is kept until another choice, also through a length change; the stored range is the suggestion |
+| P1-picker | "who are you" on a poll (light and dark) | open a poll with 6 people as Ana, then "change" next to my name | back to the 6 names; the page forgets who I was |
 | P2-new-person | a new person | type a name, add | fills at once; same name in another case = same person |
-| P3-me | my own calendar (light and dark) | open with an identity | 84 days, brush on Available |
-| P4-paint | filling by hand | tap with Maybe; horizontal drag with Available (its save's answer held 300 ms, then 1 s for a tap while Zed is added through the API; then a brush held down while Yann is added, so the live update of our own save comes first, as on a slow phone); tap a start + long-press an end with No; tap with the eraser | each change read back from the server; the page is not rebuilt again by its own save (a tap right after would lose its button), but a person added by someone else during the save shows up once it is answered; a person added while a finger holds a brush shows only after release, and the held tap still picks the brush; the period is drawn |
-| P5-fill-sheet | the fill sheet | If needed brush, Fill | the sheet names the brush |
+| P3-me | my own calendar (light and dark) | open a poll, pick Ana in "Who are you?" | Ana's 84 days, brush on Available; the page remembers Ana; no new person is created |
+| P4-paint | filling by hand | tap with Maybe; horizontal drag with Available (its save's answer held 300 ms, then 1 s for a tap while Zed is added through the API; then a brush held down while Yann is added, so the live update of our own save comes first, as on a slow phone); tap a start + long-press an end with No; tap with the eraser; the announcement of our own save replayed AFTER its answer, then a newer one | each change read back from the server; a late announcement of our own save rebuilds nothing, a newer version is loaded; the page is not rebuilt again by its own save (a tap right after would lose its button), but a person added by someone else during the save shows up once it is answered; a person added while a finger holds a brush shows only after release, and the held tap still picks the brush; the period is drawn |
+| P5-fill-sheet | the fill sheet | If needed brush, Fill, Fill weekdays, Undo; Fill, ×; Fill | Monday to Friday only are filled, then undone; × closes the sheet and fills nothing; the sheet names the brush |
 | P6-quick-fill-undo | quick fills and undo | Fill all weekends (Available), Fill blank days (No), Undo | weekends filled; filled days kept, on the server and on screen at once; undo takes the blank fill back on the server and on screen |
-| P7-rename-remove | rename myself, remove someone | Rename in my bar (prompt); Table, Emma, Remove this person (confirm) | the prompt offers my name; the new name is saved alone (my travel time stays); the removal is confirmed first, naming Emma, and she is gone on the server and on the page |
+| P7-rename-remove | rename myself, remove someone | Rename then Cancel; Rename in my bar (prompt); Table, Emma, Remove this person (confirm) | Cancel sends nothing and shows no error; the prompt offers my name; the new name is saved alone (my travel time stays); the removal is confirmed first, naming Emma, and she is gone on the server and on the page |
 | P8-no-live | the live channel refused (D23) | `/events` answered 429; someone adds a person; I tap a day; someone adds another | nothing heard at first; our save's answer shows the poll moved on, so the page loads it at once; the next change shows within 35 s by the 30 s polling alone |
 | G1-everyone | the group's calendar (light and dark) | Everyone tab | best windows marked, 5 in the recap |
 | G2-day-detail | who is free on a day | tap a day in Everyone | names under each status, Farid in "not filled in" |
@@ -87,9 +87,10 @@ Baselines are in `visual/baseline/`, and `chrome.txt` names the Chrome that made
 | G6-empty-poll | a poll nobody answered | open it | "No answers yet" |
 | G7-live | live update | another device saves a fill | the page updates without a reload |
 | G8-travel-no | a travel day that makes someone a No (D13) | tap the first window of a poll with a whole travel day | the detail says "Travel day is a No for Ana" |
+| G9-window-stretch | a best window that can last longer (D13) | 2 days wanted, both free 12–15 Jan; tap the first window | "Can stretch to 4 days for all 2 (Tue 12 Jan → Fri 15 Jan)", and who drops out on each side |
 | D1-parts | parts of the day (light and dark) | a moment poll: tap a day; Parts mode, tap the bottom band; then tap a start and long-press an end on the bottom band | a tap paints every part; Parts mode paints only the night; the period paints only the nights |
 | D2-parts-everyone | best moment with parts | Everyone tab | the best moment is an evening |
-| E1-edit | editing the poll | Edit, new title, Save | shown and saved; the form shows the poll |
+| E1-edit | editing the poll | Edit, a title, Cancel; Edit, new title, Save | Cancel saves nothing and the form forgets the typed title; the new title is shown and saved; the form shows the poll |
 | E2-my-travel | my own travel time | the travel select in my bar | saved for that person |
 | E3-not-found | a poll that does not exist (expired or wrong link) | open a made-up id | the message |
 | E4-expiry-share | the 14-day warning, Copy the link | a poll far in the future, "today" pinned 50 days after its last change; Copy the link | the warning shows (the line itself stays masked: it holds the real date); the poll's address is in the clipboard, "Link copied" |
@@ -100,6 +101,8 @@ fails on a wrong state before any picture is compared.
 Not covered yet:
 - the long press on a real phone (the touch events are emulated);
 - the share sheet of a phone (`navigator.clipboard` is used; when it fails, a prompt with the link is the fallback, not tested).
+- in the full-page shots at 1400 and 1024 px, the brush bar (fixed at the bottom of the window) is drawn over the last week of each month, so those days are never compared pixel by pixel. The page itself leaves 110 px under the bar, so a visitor scrolls past it. The functional checks still read those days back from the server.
+- a 500 after the answer's headers were already sent (the connection is then cut): no route can fail that late in a test.
 
 ## Logs
 JSON lines on stdout (hosh-management AGENTS.md section 11): `ts`, `level`, `service` ("datefinder"),
