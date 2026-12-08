@@ -295,3 +295,51 @@ test("suggested dates: around a date, give or take, stretched by the event's len
     assert.ok(normalizeSettings({ ...trip, length: 21, title: "x", ...r }).ok, f);
   }
 });
+
+test("ranking order, each rule alone: score, then fewest blanks, then earliest", () => {
+  const s = base({ start: "2027-03-01", end: "2027-03-02" });
+  const order = (people) => rank(s, people).windows.map((w) => w.days[0]);
+  // same No (none), different score: the higher score first even though it is later
+  assert.deepEqual(
+    order([person("Ana", { "2027-03-01": YES, "2027-03-02": YES }), person("Bo", { "2027-03-01": MAYBE, "2027-03-02": YES })]),
+    ["2027-03-02", "2027-03-01"],
+  );
+  // same No and same score (3 Yes = 5 Maybe = 3): the one with fewer blanks first even though it is later
+  const yesThenMaybe = { "2027-03-01": YES, "2027-03-02": MAYBE };
+  const r = rank(s, [
+    person("Ana", yesThenMaybe), person("Bo", yesThenMaybe), person("Cy", yesThenMaybe),
+    person("Dan", { "2027-03-02": MAYBE }), person("Eve", { "2027-03-02": MAYBE }),
+  ]).windows;
+  assert.deepEqual(r.map((w) => [w.days[0], w.score, w.blank]), [["2027-03-02", 3, 0], ["2027-03-01", 3, 2]]);
+  // everything equal: the earliest first
+  assert.deepEqual(order([person("Ana", { "2027-03-01": YES, "2027-03-02": YES })]), ["2027-03-01", "2027-03-02"]);
+});
+
+test("travel: an answer on a day the range no longer covers (hidden by an edit) does not count", () => {
+  const s = normalizeSettings({ ...defaultsFor("days", "2027-03-01"), title: "T", start: "2027-03-05", end: "2027-03-10", length: 2, travel: "full" }).value;
+  const answers = { "2027-03-04": NO }; // kept from before the range moved, not shown, not asked
+  for (const d of ["05", "06", "07", "08", "09", "10"]) answers[`2027-03-${d}`] = YES;
+  const ana = person("Ana", answers);
+  assert.deepEqual(personInWindow(s, { days: ["2027-03-05", "2027-03-06"] }, ana, new Set(daysOf(s))), { status: YES, value: 1, travelNo: false });
+  const r = rank(s, [ana]).windows;
+  assert.deepEqual(r.map((w) => w.days.join(" ")), ["2027-03-05 2027-03-06", "2027-03-07 2027-03-08", "2027-03-09 2027-03-10"]);
+  assert.ok(r.every((w) => w.no === 0 && !w.travelNo.length));
+});
+
+test("settings: numbers must be whole; a non-text name or title is missing, not too long", () => {
+  const days = { ...defaultsFor("days", "2027-03-01"), title: "T" };
+  for (const length of [2.5, "2.5", null, 0, 32]) assert.deepEqual(normalizeSettings({ ...days, length }), { ok: false, field: "length", error: "bad_length" }, String(length));
+  assert.equal(normalizeSettings({ ...days, length: 3 }).ok, true);
+  for (const title of [5, {}, []]) assert.deepEqual(normalizeSettings({ ...days, title }), { ok: false, field: "title", error: "title_required" }, JSON.stringify(title));
+});
+
+test("give or take (D26): two weeks for a moment or a day, a month for a weekend or a trip under a week, two months from a week", () => {
+  const today = "2027-01-04";
+  assert.equal(defaultFlex(defaultsFor("moment", today)), "w2");
+  assert.equal(defaultFlex(defaultsFor("day", today)), "w2");
+  assert.equal(defaultFlex(defaultsFor("weekend", today)), "m1");
+  assert.equal(defaultFlex({ ...defaultsFor("weekend", today), longWeekend: true }), "m1");
+  for (const [length, flex] of [[2, "m1"], [6, "m1"], [7, "m2"], [8, "m2"], [21, "m2"]]) {
+    assert.equal(defaultFlex({ ...defaultsFor("days", today), length }), flex, `${length} days`);
+  }
+});

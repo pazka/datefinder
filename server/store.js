@@ -286,7 +286,7 @@ export class Store {
   /** Adds a person, or returns the one who already has this name (any case): picking a name means "this is me". */
   addPerson(pollId, input, now = Date.now()) {
     const name = cleanText(input?.name, LIMITS.name);
-    if (!name) throw new StoreError(400, name === "" || input?.name == null ? "name_required" : "name_too_long", "name");
+    if (!name) throw new StoreError(400, name === "" || typeof input?.name !== "string" ? "name_required" : "name_too_long", "name");
     const travel = input?.travel ?? null;
     if (travel !== null && !TRAVELS.includes(travel)) throw new StoreError(400, "bad_travel", "travel");
     return this.tx(() => {
@@ -309,7 +309,7 @@ export class Store {
       let name = p.name;
       if (input?.name !== undefined) {
         name = cleanText(input.name, LIMITS.name);
-        if (!name) throw new StoreError(400, name === "" || input.name === null ? "name_required" : "name_too_long", "name");
+        if (!name) throw new StoreError(400, name === "" || typeof input.name !== "string" ? "name_required" : "name_too_long", "name");
         const other = this.sql.personByKey.get(pollId, nameKey(name));
         if (other && Number(other.id) !== Number(p.id)) throw new StoreError(409, "name_taken", "name");
       }

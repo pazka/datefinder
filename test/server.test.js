@@ -722,3 +722,72 @@ test("pages, headers and refusals", async () => {
   assert.equal(h.json.index, true);
   assert.equal(typeof h.json.polls, "number");
 });
+
+test("painting refuses a status that is not a whole number 0..4, and a fill that is not an object (400, never 500)", async () => {
+  const id = await newPoll({ kind: "day", start: "2027-03-01", end: "2027-03-03" });
+  const as = ip();
+  const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Ana" }, { as })).json.id;
+  const paint = (body) => s.call("POST", `/api/polls/${id}/people/${pid}/paint`, body, { as });
+  for (const status of [2.5, "3", -1, 5, null, true]) {
+    assert.deepEqual((await paint({ status, slots: ["2027-03-01"] })).json, { error: "bad_status", field: "status" }, JSON.stringify(status));
+  }
+  for (const body of [{ status: 1, fill: null }, { status: 1, fill: "all" }, { status: 1, slots: "2027-03-01" }]) {
+    const r = await paint(body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.json.error, "bad_slots");
+  }
+  // nothing above was stored: still one character per day, all blank
+  assert.equal((await s.call("GET", `/api/polls/${id}`, undefined, { as })).json.people[0].answers, "000");
+  assert.equal((await paint({ status: 3, slots: ["2027-03-02"] })).status, 200);
+  assert.equal((await s.call("GET", `/api/polls/${id}`, undefined, { as })).json.people[0].answers, "030");
+});
+
+test("people: a name that is not text is missing; the travel time is kept in every change record", async () => {
+  const id = await newPoll({ kind: "days", length: 2, start: "2027-03-01", end: "2027-03-10", travel: "full" });
+  const as = ip();
+  for (const name of [5, {}, ["Ana"], true]) {
+    assert.deepEqual((await s.call("POST", `/api/polls/${id}/people`, { name }, { as })).json, { error: "name_required", field: "name" }, JSON.stringify(name));
+  }
+  const pid = (await s.call("POST", `/api/polls/${id}/people`, { name: "Ana", travel: "half" }, { as })).json.id;
+  const edit = (body) => s.call("PATCH", `/api/polls/${id}/people/${pid}`, body, { as });
+  assert.deepEqual((await edit({ name: 5 })).json, { error: "name_required", field: "name" });
+  // a no-op edit with a travel time set moves nothing either
+  const version = (await s.call("GET", `/api/polls/${id}`, undefined, { as })).json.version;
+  const records = s.store.changes(id).length;
+  for (const body of [{ travel: "half" }, { name: "Ana", travel: "half" }, { name: "Ana" }]) assert.equal((await edit(body)).json.version, version, JSON.stringify(body));
+  assert.equal(s.store.changes(id).length, records);
+  // a rename keeps the travel time, and the record says so on both sides
+  await edit({ name: "Ana B" });
+  assert.deepEqual(s.store.changes(id)[0].data, { person: pid, before: { name: "Ana", travel: "half" }, after: { name: "Ana B", travel: "half" } });
+  await edit({ travel: "full" });
+  assert.deepEqual(s.store.changes(id)[0].data, { person: pid, before: { name: "Ana B", travel: "half" }, after: { name: "Ana B", travel: "full" } });
+  await s.call("DELETE", `/api/polls/${id}/people/${pid}`, undefined, { as });
+  assert.deepEqual(s.store.changes(id)[0].data, { person: pid, name: "Ana B", travel: "full", cells: {} });
+});
+
+test("quota refusal is logged once as quota_reached (info), with no address", async () => {
+  const as = ip();
+  for (let i = 0; i < 5; i++) await newPoll({}, as);
+  const from = s.lines.length;
+  assert.equal((await s.call("POST", "/api/polls", poll(), { as })).status, 429);
+  await new Promise((r) => setTimeout(r, 50));
+  const q = s.lines.slice(from).filter((l) => l.event === "quota_reached");
+  assert.equal(q.length, 1);
+  assert.equal(q[0].level, "info");
+  assert.ok(!JSON.stringify(s.lines.slice(from)).includes(as));
+});
+
+test("bodies: exactly 16 KB is read, one byte more is refused", async () => {
+  const as = ip();
+  const sized = (bytes) => {
+    const head = JSON.stringify({ ...poll(), pad: "" });
+    return JSON.stringify({ ...poll(), pad: "x".repeat(bytes - Buffer.byteLength(head)) });
+  };
+  const exact = sized(16 * 1024);
+  assert.equal(Buffer.byteLength(exact), 16384);
+  let r = await s.call("POST", "/api/polls", undefined, { as, raw: exact, headers: { "Content-Type": "application/json" } });
+  assert.equal(r.status, 201, r.text);
+  r = await s.call("POST", "/api/polls", undefined, { as, raw: sized(16 * 1024 + 1), headers: { "Content-Type": "application/json" } });
+  assert.equal(r.status, 413);
+  assert.equal(r.json.error, "body_too_large");
+});

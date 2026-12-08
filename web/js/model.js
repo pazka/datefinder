@@ -132,7 +132,7 @@ export function normalizeSettings(input, prev = null) {
   const kind = src.kind;
   if (!KINDS.includes(kind)) return fail("kind", "bad_kind");
   const title = cleanText(src.title, LIMITS.title);
-  if (!title) return fail("title", title === "" || src.title == null ? "title_required" : "title_too_long");
+  if (!title) return fail("title", title === "" || typeof src.title !== "string" ? "title_required" : "title_too_long");
   const description = cleanText(src.description ?? "", LIMITS.description, { multiline: true });
   if (description === null) return fail("description", "description_too_long");
   const a = dayNumber(src.start);
