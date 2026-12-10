@@ -3,7 +3,7 @@
 # Box contract rules 1-4, 12, 13: distroless, uid 10001, read-only rootfs, state only in /data, base images
 # pinned by digest, patched Node 26 LTS.
 
-FROM node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS build
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
 WORKDIR /src
 COPY package.json ./
 COPY server ./server
@@ -14,7 +14,7 @@ COPY test ./test
 RUN node --test "test/*.test.js" && node scripts/precompress.mjs /src/web \
  && mkdir -p /out/data && chown 10001:10001 /out/data && chmod 700 /out/data
 
-FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba041fb63ed778add6d65a48a09dcdf6005a271b2c
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="datefinder" \

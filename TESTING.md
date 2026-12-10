@@ -10,7 +10,7 @@ Three layers, all run in CI on every PR (`.github/workflows/ci.yml`). A red laye
 
 There is no third-party dependency, so there is nothing to install: `node` 26 is enough (`node:sqlite`
 is built in). On the owner's laptop, run the tests inside the pinned Node image
-(`docker run --rm -v "$PWD:/src" -w /src node:26.13.1-trixie-slim node --test "test/*.test.js"`).
+(`docker run --rm -v "$PWD:/src" -w /src node:26.15.0-trixie-slim node --test "test/*.test.js"`).
 The Dockerfile also runs them in its build stage.
 
 ## Unit tests (`test/`)
