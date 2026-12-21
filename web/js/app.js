@@ -502,7 +502,7 @@ function windowLabel(s, w) {
 function pollPage(id) {
   const P = {
     id, data: null, s: null, slots: [], people: [], me: local.get(`me.${id}`), tab: "me", brush: YES,
-    part: null, draft: new Map(), draftFor: undefined, sending: false, sent: false, inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
+    part: null, draft: new Map(), draftFor: undefined, flight: null, sending: false, sent: false, inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
     heard: 0, pressing: false,
     renaming: false, editing: false, version: 0, notFound: false, editErrors: {},
   };
@@ -540,8 +540,12 @@ function pollPage(id) {
      and the other tabs show what was sent. */
 
   const draftKey = () => `draft.${P.id}.${P.me}`;
-  /** What the server has for me on slot `k`. */
-  const sentStatus = (k) => mePerson()?.answers.get(k) || BLANK;
+  /** What the server has, or is being sent, for me on slot `k`: a paint during a send compares
+   *  with what is on its way, so painting a day back to its old status is still a change. */
+  const sentStatus = (k) => {
+    if (P.flight && P.flight.pid === P.me && P.flight.map.has(k)) return P.flight.map.get(k);
+    return mePerson()?.answers.get(k) || BLANK;
+  };
   /** What I see on slot `k` while filling: my draft over what was sent. */
   const myStatus = (k) => (P.draft.has(k) ? P.draft.get(k) : sentStatus(k));
   /** The number of days my draft changes. */
@@ -653,6 +657,7 @@ function pollPage(id) {
     if (!me || !P.draft.size || P.sending) return;
     P.sending = true;
     P.inflight++; // no reload between the requests
+    P.flight = { pid: me.id, map: new Map(P.draft) };
     render();
     const byStatus = new Map();
     for (const [k, v] of P.draft) {
@@ -670,14 +675,30 @@ function pollPage(id) {
           for (const k of chunk) {
             if (status === BLANK) me.answers.delete(k);
             else me.answers.set(k, status);
+            P.flight.map.delete(k);
             if (mine && P.draft.get(k) === status) P.draft.delete(k);
           }
           if (mine) saveDraft();
         }
       }
-      if (P.me === me.id) P.sent = !P.draft.size;
-      toast(t("sentToast"));
-    } catch { /* the toast says why; the rest stays in the draft */ }
+      if (P.me === me.id) {
+        P.sent = !P.draft.size;
+        toast(t("sentToast"));
+      }
+    } catch {
+      // the toast says why; what was not answered goes back into the draft, unless painted again
+      const key = `draft.${P.id}.${me.id}`;
+      const mine = P.me === me.id;
+      const stored = mine ? null : local.get(key, null);
+      const kept = new Map(mine ? P.draft : (Array.isArray(stored) ? stored : [])
+        .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
+      for (const [k, v] of P.flight.map) if (!kept.has(k)) kept.set(k, v);
+      if (mine) P.draft = kept;
+      else local.set(key, kept.size ? [...kept] : null);
+    }
+    P.flight = null;
+    if (P.me !== null && pruneDraft()) saveDraft();
+    else if (P.me === me.id) saveDraft();
     P.sending = false;
     P.inflight--;
     // a change heard while sending is ours unless it is newer than what the server answered us

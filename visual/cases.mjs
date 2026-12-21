@@ -732,7 +732,7 @@ export const CASES = [
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
       // the days Ana paints below start blank for her, whatever the seed drew
-      await call(base, "POST", `/api/polls/${id}/people/${pids.Ana}/paint`, { status: 0, slots: ["2027-01-20", "2027-01-27", "2027-03-25"] });
+      await call(base, "POST", `/api/polls/${id}/people/${pids.Ana}/paint`, { status: 0, slots: ["2027-01-20", "2027-01-22", "2027-01-23", "2027-01-27", "2027-03-25"] });
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
       // what this browser keeps for a person's draft, as "date=status" sorted; waits for `want`
       const storedIs = (pid, want, what) => must(p, `JSON.stringify(JSON.parse(localStorage.getItem("df.draft.${id}.${pid}") || "[]").map((e) => e.join("=")).sort()) === ${JSON.stringify(JSON.stringify(want))}`, what, 3000);
@@ -792,6 +792,43 @@ export const CASES = [
       await call(base, "PATCH", `/api/polls/${id}`, { end: "2027-02-28" });
       await must(p, `${draftLine} === '1 date not sent yet'`, "a day that left the poll stays in the draft");
       await storedIs(pids.Ana, ["2027-01-27=1"], "the browser keeps a day that left the poll");
+      await sendDraft(p);
+      // 6. during a send, a day painted back to what it was before: a change (Maybe sent, then erased)
+      off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}), 3000));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
+      await pick(p, 2);
+      await press(p, day("2027-01-22"), 60);
+      await click(p, "#validate");
+      await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await pick(p, 0);
+      await press(p, day("2027-01-22"), 60);
+      await must(p, `${draftLine} === '1 date not sent yet' && document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'`, "erasing a day that is being sent is not a change", 2000);
+      await serverHas(base, id, "Ana", { "2027-01-22": 2 }, "the held send did not arrive");
+      await must(p, "!!document.querySelector('.brushbar') && !document.querySelector('.brushbar[aria-busy]')", "the held send did not finish on the page");
+      await must(p, `${draftLine} === '1 date not sent yet' && !document.querySelector('.day[data-date="2027-01-22"] .disc').classList.contains('s2')`, "the day erased during the send went back to Maybe");
+      await storedIs(pids.Ana, ["2027-01-22=0"], "the browser lost the day erased during the send");
+      await p.send("Fetch.disable");
+      off();
+      await sendDraft(p);
+      await serverHas(base, id, "Ana", { "2027-01-22": 0 }, "the erased day was not sent");
+      // 7. the send fails after the same day was painted again with what is being sent: it comes back
+      off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.fulfillRequest", {
+        requestId: e.requestId, responseCode: 503, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from('{"error":"unavailable"}').toString("base64"),
+      }).catch(() => {}), 3000));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Request" }] });
+      await pick(p, 2);
+      await press(p, day("2027-01-23"), 60);
+      await click(p, "#validate");
+      await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await press(p, day("2027-01-23"), 60);
+      await must(p, "/Could not save/.test(document.querySelector('#toast')?.textContent || '') && !document.querySelector('.brushbar[aria-busy]')", "the failed send did not finish");
+      await must(p, `${draftLine} === '1 date not sent yet' && document.querySelector('.day[data-date="2027-01-23"] .disc').classList.contains('s2')`, "a day not sent left the draft");
+      await storedIs(pids.Ana, ["2027-01-23=2"], "the browser lost the day that was not sent");
+      await p.send("Fetch.disable");
+      off();
+      await sendDraft(p);
+      await serverHas(base, id, "Ana", { "2027-01-23": 2 }, "the day was not sent again");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
