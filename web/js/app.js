@@ -664,15 +664,18 @@ function pollPage(id) {
         for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
           const chunk = list.slice(i, i + LIMITS.strokeSlots);
           await send(() => api.paint(P.id, me.id, { status, slots: chunk }));
+          // what was sent is now on the server; a day painted again meanwhile, or the draft of
+          // another person picked meanwhile on this device, stays as it is
+          const mine = P.me === me.id;
           for (const k of chunk) {
             if (status === BLANK) me.answers.delete(k);
             else me.answers.set(k, status);
-            P.draft.delete(k);
+            if (mine && P.draft.get(k) === status) P.draft.delete(k);
           }
-          saveDraft();
+          if (mine) saveDraft();
         }
       }
-      P.sent = true;
+      if (P.me === me.id) P.sent = !P.draft.size;
       toast(t("sentToast"));
     } catch { /* the toast says why; the rest stays in the draft */ }
     P.sending = false;
@@ -1167,7 +1170,7 @@ function pollPage(id) {
   function brushBar() {
     const parts = partsOf(P.s);
     const n = draftDays();
-    return h("div", { class: "brushbar", role: "toolbar" },
+    return h("div", { class: "brushbar", role: "toolbar", "aria-busy": P.sending ? "true" : null },
       fillHint(),
       parts.length > 1 ? h("button", {
         type: "button", class: `moment ${P.part ? "on" : ""}`, id: "moment", "aria-haspopup": "dialog",
