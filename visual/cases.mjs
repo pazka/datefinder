@@ -636,6 +636,8 @@ export const CASES = [
       await must(p, "document.querySelector('.day[data-date=\"2027-01-12\"] .disc').classList.contains('s0')", "an old No is not drawn as a blank");
       // Farid has answered (the old No): no first-visit line
       await must(p, "!document.querySelector('.fill-hint')", "someone with an old No gets the first-visit line");
+      // in French the travel choice is long: the page still fits the screen (no sideways scroll)
+      await must(p, "document.documentElement.scrollWidth <= document.documentElement.clientWidth", "the page is wider than the screen");
       // erasing it changes nothing that shows: nothing to send
       await pick(p, 0);
       await press(p, day("2027-01-12"), 60);

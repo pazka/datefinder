@@ -199,8 +199,8 @@ textarea { resize: vertical; min-height: 96px; }
 .mebar p { margin: 0; }
 .link { border: 0; background: transparent; padding: 0; text-decoration: underline; font-weight: 700; color: var(--hero); }
 @media (prefers-color-scheme: dark) { .link { color: #b3a6ff; } }
-.travel { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
-.travel select { width: auto; padding: 6px 8px; }
+.travel { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; max-width: 100%; min-width: 0; }
+.travel select { width: auto; max-width: 100%; min-width: 0; padding: 6px 8px; text-overflow: ellipsis; }
 .picker { max-width: 640px; }
 .add-name { display: flex; gap: 6px; margin-top: 14px; flex-wrap: wrap; }
 .add-name input { flex: 1 1 200px; }
