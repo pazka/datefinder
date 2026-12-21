@@ -703,6 +703,7 @@ export const CASES = [
       await must(p, "document.querySelectorAll('.grid-table tbody tr').length === 6 && document.querySelectorAll('.grid-table thead th').length === 85", "the table is not 6 people x 84 days");
       // Farid filled nothing: his row (only his) is marked as not answered
       await must(p, "[...document.querySelectorAll('.grid-table tbody tr.waiting')].map((r) => r.querySelector('.who-btn').textContent).join() === 'Farid'", "the not-answered row is not Farid's alone");
+      await must(p, "document.querySelector('.grid-table tbody tr.waiting .who-btn')?.title === 'Not answered yet'", "Farid's name does not say he has not answered");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -901,7 +902,14 @@ export const CASES = [
         title: "Team dinner", description: "", kind: "moment", precision: "quarter", parts: "aen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111111",
       });
       const { id: bo } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
+      // an old "No" (saved before 2026-12-21) on a moment: drawn blank in Fill and in the Table, never red
+      await call(base, "POST", `/api/polls/${id}/people/${bo}/paint`, { status: 1, slots: ["2027-01-20:a"] });
+      await call(base, "POST", `/api/polls/${id}/people/${bo}/paint`, { status: 4, slots: ["2027-01-20:n"] });
       await open(p, base, `/p/${id}`, { me: { id, pid: bo } });
+      await must(p, "[...document.querySelectorAll('.day[data-date=\"2027-01-20\"] .band-part')].map((b) => b.classList[1]).join() === 's1,s0,s0' && !document.querySelector('.band-part.s4')", "an old No on a moment is not drawn blank in Fill");
+      await click(p, '[data-tab="table"]');
+      await must(p, "document.querySelectorAll('.grid-table td.s1').length === 1 && !document.querySelector('.grid-table td.s4')", "an old No on a moment is not drawn blank in the Table");
+      await click(p, '[data-tab="me"]');
       // a moment picked here does not change the legend of Everyone, which still names every band
       await click(p, "#moment");
       await click(p, "#moment-e");
@@ -920,14 +928,22 @@ export const CASES = [
       await click(p, '.brush[data-status="1"]');
       await press(p, day("2027-01-12"), 60);
       await serverHas(base, id, "Bo", { "2027-01-12:a": 1, "2027-01-12:e": 1 }, "after the edit, a tap did not paint every moment left");
-      // a poll with a single moment: no Moment button and no band legend, the header names it, a tap paints it
+      // a poll with a single moment, the one picked: no Moment button, no band legend, nothing picked any more
+      // (the fill sheet says no "Only:"), the header names it, a tap paints it
       await click(p, "#moment");
-      await click(p, "#moment-a");
+      await click(p, "#moment-e");
       await call(base, "PATCH", `/api/polls/${id}`, { parts: "e" });
       await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"We're voting for: the evening\"", "a 1-moment poll does not say which moment is asked");
       await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.band-part.dim')", "a 1-moment poll shows moment controls, or keeps a moment picked");
+      await click(p, "#fill");
+      await must(p, "!!document.querySelector('.sheet') && !/Only:/.test(document.querySelector('.sheet').textContent)", "on a 1-moment poll the fill sheet still says it fills only the moment picked before");
+      await click(p, ".sheet .x");
       await press(p, day("2027-01-13"), 60);
       await serverHas(base, id, "Bo", { "2027-01-13:e": 1 }, "on a 1-moment poll, a tap did not paint the moment");
+      // back to 2 moments: the moment picked before the 1-moment edit does not come back
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "ae" });
+      await must(p, "document.querySelectorAll('.day[data-date=\"2027-01-13\"] .band-part').length === 2", "the page did not load the 2 moments again");
+      await must(p, "/Moment: Whole day/.test(document.querySelector('#moment')?.textContent || '') && !document.querySelector('.band-part.dim')", "the moment picked before the 1-moment edit came back");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
