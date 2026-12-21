@@ -528,7 +528,18 @@ export const CASES = [
       await drag(p, day("2027-01-18"), day("2027-01-21"));
       await must(p, `${draftLine} === '4 dates not sent yet'`, "the drag did not paint 4 days in the draft");
       const rendered = () => p.evaluate("Number(document.documentElement.dataset.renders)");
+      const before = await rendered();
       await click(p, "#validate"); // renders once at once (sending), once when sent
+      const started = await p.evaluate(`new Promise((ok) => { const end = Date.now() + 3000; (function f() {
+        if (!document.querySelector('.fill-hint.draft') || document.querySelector('.brushbar[aria-busy]')) return ok(true);
+        if (Date.now() > end) return ok(false); setTimeout(f, 50); })(); })`);
+      if (!started) {
+        const why = await p.evaluate(`(() => { const b = document.querySelector('#validate').getBoundingClientRect();
+          const at = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+          return JSON.stringify({ at: at && (at.id || at.className || at.tagName), disabled: document.querySelector('#validate').disabled,
+            renders: Number(document.documentElement.dataset.renders) - ${before}, box: [b.x, b.y, b.width, b.height], inner: [innerWidth, innerHeight] }); })()`);
+        throw new Error(`the tap on Send did not start the send: ${why}`);
+      }
       const renders = await rendered();
       assert(renders > 0, "the page does not count its renders (data-renders)");
       await serverHas(base, id, "Farid", { "2027-01-18": 1, "2027-01-19": 1, "2027-01-20": 1, "2027-01-21": 1 }, "a drag did not paint the week");
