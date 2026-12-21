@@ -31,7 +31,7 @@ const TRIP = {
   kind: "days", length: 3, precision: "day", start: "2027-01-04", end: "2027-03-28", weekdays: "1111111", travel: "half",
 };
 
-/** A deterministic group: 6 people, weekends mostly free, a few Nos and Maybes. */
+/** A deterministic group: 6 people, weekends mostly free, a few days erased (blank = impossible) and Maybes. */
 async function seedTrip(base, over = {}) {
   const { id } = await call(base, "POST", "/api/polls", { ...TRIP, ...over });
   const names = ["Ana", "Bastien", "Chloé", "Dmitri", "Emma", "Farid"];
@@ -43,7 +43,7 @@ async function seedTrip(base, over = {}) {
     pids[name] = pid;
     if (name === "Farid") continue; // one person has not filled anything yet
     await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1, fill: { weekdays: "0000111" } });
-    for (const [status, n] of [[4, 8], [2, 6], [3, 5]]) {
+    for (const [status, n] of [[0, 8], [2, 6], [3, 5]]) {
       const slots = [];
       for (let i = 0; i < n; i++) slots.push(new Date(Date.UTC(2027, 0, 4 + Math.floor(rnd() * 84))).toISOString().slice(0, 10));
       await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status, slots });
@@ -454,6 +454,11 @@ export const CASES = [
       assert((await call(base, "GET", `/api/polls/${id}`)).people.length === 6, "picking a name created a person");
       await p.evaluate("scrollTo(0, 0)");
       await must(p, "document.querySelector('.brush.on')?.dataset.status === '1'", "the brush does not start on Available");
+      // blank = impossible (owner, 2026-12-21): no "No" brush, and the page says what a blank means
+      await must(p, "[...document.querySelectorAll('.brush')].map((b) => b.dataset.status).join() === '1,2,3,0'", "the brushes are not Available, Maybe, If needed, Eraser");
+      await must(p, "/anything left blank counts as “can't”/.test(document.querySelector('.blank-hint')?.textContent || '')", "the page does not say that a blank is impossible");
+      // a whole-day poll has no moment button, no band legend and no "voting for" line
+      await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.asks')", "a whole-day poll shows moment controls");
     },
   },
   {
@@ -509,17 +514,18 @@ export const CASES = [
       await release();
       await must(p, `document.querySelector('.brush.on')?.dataset.status === '2' && ${everyone(8)}`, "the held tap was lost, or the change never showed after it");
       // tap a start, long-press an end: the whole period (D11)
-      await click(p, '.brush[data-status="4"]');
+      await click(p, '.brush[data-status="3"]');
       await press(p, day("2027-02-01"), 60);
       await press(p, day("2027-02-10"), 700);
       const exp = {};
-      for (let d = 1; d <= 10; d++) exp[`2027-02-${String(d).padStart(2, "0")}`] = 4;
+      for (let d = 1; d <= 10; d++) exp[`2027-02-${String(d).padStart(2, "0")}`] = 3;
       await serverHas(base, id, "Farid", exp, "the long-press did not paint the period");
-      await must(p, "document.querySelector('.day[data-date=\"2027-02-05\"] .disc').classList.contains('s4')", "the period is not shown");
-      // the eraser takes one day back to blank
+      await must(p, "document.querySelector('.day[data-date=\"2027-02-05\"] .disc').classList.contains('s3')", "the period is not shown");
+      // the eraser takes one day back to blank (impossible)
       await click(p, '.brush[data-status="0"]');
       await press(p, day("2027-02-05"), 60);
-      await serverHas(base, id, "Farid", { "2027-02-05": 0, "2027-02-04": 4 }, "the eraser did not clear the day");
+      await serverHas(base, id, "Farid", { "2027-02-05": 0, "2027-02-04": 3 }, "the eraser did not clear the day");
+      await must(p, "document.querySelector('.day[data-date=\"2027-02-05\"] .disc').classList.contains('s0')", "the erased day is not shown blank");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -544,26 +550,39 @@ export const CASES = [
       await p.evaluate("scrollTo(0, 0)");
       await click(p, "#fill");
       await must(p, "/If needed/.test(document.querySelector('.sheet h3')?.textContent || '')", "the fill sheet does not name the brush");
+      // with the eraser, the sheet says it fills with a blank (impossible), not "Not answered yet"
+      await click(p, ".sheet .x");
+      await click(p, '.brush[data-status="0"]');
+      await click(p, "#fill");
+      await must(p, "document.querySelector('.sheet h3')?.textContent === \"Fill with “Blank (can't)”\"", "the fill sheet does not name the eraser as a blank");
+      await click(p, ".sheet .x");
+      await click(p, '.brush[data-status="3"]');
+      await p.evaluate("scrollTo(0, 0)");
+      await click(p, "#fill");
+      await must(p, "/If needed/.test(document.querySelector('.sheet h3')?.textContent || '')", "the fill sheet does not name the brush");
     },
   },
   {
     id: "P6-quick-fill-undo", path: "/", mask: [".expiry", "#toast"],
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
+      // an answer saved as "No" by a page from before 2026-12-21: drawn as blank, filled as blank
+      await call(base, "POST", `/api/polls/${id}/people/${pids.Farid}/paint`, { status: 4, slots: ["2027-01-12"] });
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
+      await must(p, "document.querySelector('.day[data-date=\"2027-01-12\"] .disc').classList.contains('s0')", "an old No is not drawn as a blank");
       await click(p, '.brush[data-status="1"]');
       await click(p, "#fill");
       await click(p, "#fill-weekends");
       await serverHas(base, id, "Farid", { "2027-01-09": 1, "2027-01-10": 1, "2027-03-28": 1, "2027-01-11": 0 }, "all weekends were not filled");
-      await click(p, '.brush[data-status="4"]');
+      await click(p, '.brush[data-status="2"]');
       await click(p, "#fill");
       await click(p, "#fill-blanks");
-      await serverHas(base, id, "Farid", { "2027-01-11": 4, "2027-01-09": 1 }, "blank days were not filled, or filled days were overwritten");
+      await serverHas(base, id, "Farid", { "2027-01-11": 2, "2027-01-12": 2, "2027-01-09": 1 }, "blank days (and the old No) were not filled, or filled days were overwritten");
       // ... and the screen shows the same at once (the filled weekend stays Available)
-      await must(p, "document.querySelector('.day[data-date=\"2027-01-09\"] .disc').classList.contains('s1') && document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s4')", "the screen repainted filled days with the blank fill");
+      await must(p, "document.querySelector('.day[data-date=\"2027-01-09\"] .disc').classList.contains('s1') && document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s2')", "the screen repainted filled days with the blank fill");
       await click(p, "#undo");
-      await serverHas(base, id, "Farid", { "2027-01-11": 0, "2027-01-09": 1 }, "undo did not take the blank fill back");
-      await must(p, "document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s0')", "undo is not shown");
+      await serverHas(base, id, "Farid", { "2027-01-11": 0, "2027-01-12": 4, "2027-01-09": 1 }, "undo did not take the blank fill back");
+      await must(p, "document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s0') && document.querySelector('.day[data-date=\"2027-01-12\"] .disc').classList.contains('s0')", "undo is not shown");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -645,6 +664,9 @@ export const CASES = [
       await open(p, base, `/p/${id}`);
       await click(p, '[data-tab="all"]');
       await must(p, "document.querySelectorAll('.mode-all .win-day').length >= 3 && document.querySelectorAll('.recap li').length === 5", "the best windows are not marked");
+      // Farid has filled nothing: he is named apart, not counted as impossible everywhere
+      await must(p, "document.querySelector('.band-recap .waiting')?.textContent === 'Not answered yet: Farid'", "the recap does not name who has not answered");
+      await must(p, "[...document.querySelectorAll('.legend li')].map((l) => l.textContent).join('|') === \"Available|Maybe|If needed|Blank = can't make it\"", "the legend does not say that a blank is impossible");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -654,8 +676,23 @@ export const CASES = [
       const { id } = await seedTrip(base);
       await open(p, base, `/p/${id}`);
       await click(p, '[data-tab="all"]');
+      // a day some can make and some left blank: who answered and left it blank is under Can't,
+      // who has not answered at all (Farid) is apart
+      const mixed = await p.evaluate("[...document.querySelectorAll('.mode-all .day.on')].find((d) => d.querySelector('.no-dot') && d.querySelector('.yes-count'))?.dataset.date");
+      assert(mixed, "no day on Everyone with both people free and people who can't");
+      await click(p, `.mode-all .day.on[data-date="${mixed}"]`);
+      await must(p, "!!document.querySelector('.sheet .who-line')", "the day detail did not open");
+      const mixedLines = await p.evaluate("[...document.querySelectorAll('.sheet .who-line')].map((l) => l.textContent)");
+      assert(mixedLines.some((l) => /^Can't · \d/.test(l) && !l.includes("Farid")), `a blank left by someone who answered is not under Can't: ${JSON.stringify(mixedLines)}`);
+      assert(mixedLines.includes("Not answered yet · 1 Farid"), `the not-answered line is not Farid alone: ${JSON.stringify(mixedLines)}`);
+      await click(p, ".sheet .x");
+      await must(p, "!document.querySelector('.sheet')", "the day detail did not close");
       await click(p, '.mode-all .day.on[data-date="2027-01-09"]');
       await must(p, "/Sat 9 Jan/.test(document.querySelector('.sheet h3')?.textContent || '') && /Farid/.test(document.querySelector('.sheet').textContent)", "the day detail does not list who is free and who did not answer");
+      // who has not answered is apart from who cannot
+      const lines = await p.evaluate("[...document.querySelectorAll('.sheet .who-line')].map((l) => l.textContent)");
+      assert(lines.includes("Not answered yet · 1 Farid"), `no "not answered" line for Farid: ${JSON.stringify(lines)}`);
+      assert(lines.every((l) => !/^Can't/.test(l) || !l.includes("Farid")), `Farid is counted as impossible: ${JSON.stringify(lines)}`);
     },
   },
   {
@@ -663,6 +700,16 @@ export const CASES = [
     steps: async (p, base) => {
       const { id } = await seedTrip(base);
       await open(p, base, `/p/${id}`);
+      // a window where some can't: its detail names them under Can't, as many as its chip says
+      const idx = await p.evaluate("[...document.querySelectorAll('.recap .win')].findIndex((w) => w.querySelector('.n.s4'))");
+      assert(idx >= 0, "no window in the recap with people who can't");
+      const n = await p.evaluate(`document.querySelectorAll('.recap .win')[${idx}].querySelector('.n.s4').textContent.replace(/[^0-9]/g, '')`);
+      await p.evaluate(`document.querySelectorAll('.recap .win')[${idx}].click()`);
+      await must(p, "!!document.querySelector('.sheet .who-line')", "the window detail did not open");
+      const lines = await p.evaluate("[...document.querySelectorAll('.sheet .who-line')].map((l) => l.textContent)");
+      assert(lines.some((l) => l.startsWith(`Can't · ${n} `)), `the window detail does not list the ${n} who can't: ${JSON.stringify(lines)}`);
+      await click(p, ".sheet .x");
+      await must(p, "!document.querySelector('.sheet')", "the window detail did not close");
       const first = await p.evaluate("document.querySelector('.win.first .when').textContent");
       await click(p, ".win.first");
       await must(p, `document.querySelector('.sheet h3')?.textContent === ${JSON.stringify(first)}`, "the window detail did not open");
@@ -675,6 +722,9 @@ export const CASES = [
       await open(p, base, `/p/${id}`);
       await click(p, '[data-tab="table"]');
       await must(p, "document.querySelectorAll('.grid-table tbody tr').length === 6 && document.querySelectorAll('.grid-table thead th').length === 85", "the table is not 6 people x 84 days");
+      // Farid filled nothing: his row (only his) is marked as not answered
+      await must(p, "[...document.querySelectorAll('.grid-table tbody tr.waiting')].map((r) => r.querySelector('.who-btn').textContent).join() === 'Farid'", "the not-answered row is not Farid's alone");
+      await must(p, "document.querySelector('.grid-table tbody tr.waiting .who-btn')?.title === 'Not answered yet'", "Farid's name does not say he has not answered");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -689,7 +739,7 @@ export const CASES = [
       // "Fill as Chloé": this device now paints Chloé's answers
       const target = "2027-01-05";
       const was = (await answersOf(base, id, "Chloé")).get(target) || 0;
-      const status = [1, 2, 3, 4].find((v) => v !== was);
+      const status = [1, 2, 3].find((v) => v !== was);
       await click(p, ".sheet .btn.primary");
       await must(p, "document.querySelector('.mebar strong')?.textContent === 'Chloé' && !!document.querySelector('.brushbar')", "Fill as did not make this device Chloé");
       await click(p, `.brush[data-status="${status}"]`);
@@ -702,8 +752,16 @@ export const CASES = [
     id: "G6-empty-poll", path: "/", mask: [".expiry"],
     steps: async (p, base) => {
       const { id } = await call(base, "POST", "/api/polls", { ...TRIP, title: "Nobody yet", description: "" });
+      // two people joined but filled nothing yet: nobody has answered, so nothing is impossible yet
+      await call(base, "POST", `/api/polls/${id}/people`, { name: "Ana" });
+      await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
       await open(p, base, `/p/${id}`);
       await must(p, "/No answers yet/.test(document.querySelector('.band-recap').textContent)", "an empty poll should say there is no answer yet");
+      await click(p, '[data-tab="all"]');
+      await must(p, "(() => { const d = [...document.querySelectorAll('.mode-all .day.on .disc')]; return d.length === 84 && d.every((x) => x.classList.contains('s0') && !x.style.background) && !document.querySelector('.no-dot'); })()",
+        "before anyone answers, Everyone paints days (impossible) instead of hatching them");
+      await click(p, '[data-tab="me"]');
+      await must(p, "document.querySelectorAll('.chips.names .chip').length === 2", "the picker does not offer the two names");
     },
   },
   {
@@ -723,8 +781,9 @@ export const CASES = [
   {
     id: "G8-travel-no", path: "/", mask: [".expiry"],
     steps: async (p, base) => {
-      // 2 days with a full travel day (D13): Ana can come on 3–4 March but cannot travel on the 2nd,
-      // so the best window is a No for her, and its detail says it is because of travel
+      // 2 days with a full travel day (D13): Ana can come on 3–4 March only and leaves every other day
+      // blank (impossible), so she cannot travel on the 2nd: the best window is impossible for her,
+      // and its detail says it is because of travel
       const { id } = await call(base, "POST", "/api/polls", {
         title: "Weekend at the lake", description: "", kind: "days", length: 2, precision: "day", start: "2027-03-01", end: "2027-03-07", weekdays: "1111111", travel: "full",
       });
@@ -732,15 +791,15 @@ export const CASES = [
         const { id: pid } = await call(base, "POST", `/api/polls/${id}/people`, { name });
         for (const [status, slots] of fills) await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status, slots });
       };
-      await add("Ana", [[4, ["2027-03-01", "2027-03-02", "2027-03-05", "2027-03-06", "2027-03-07"]], [1, ["2027-03-03", "2027-03-04"]]]);
+      await add("Ana", [[1, ["2027-03-03", "2027-03-04"]]]);
       await add("Bo", [[1, ["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-04", "2027-03-05", "2027-03-06", "2027-03-07"]]]);
       await add("Cy", [[2, ["2027-03-01", "2027-03-06", "2027-03-07"]], [1, ["2027-03-02", "2027-03-03", "2027-03-04", "2027-03-05"]]]);
       await open(p, base, `/p/${id}`);
       const first = await p.evaluate("document.querySelector('.win.first .when').textContent");
       await click(p, ".win.first");
       await must(p, `document.querySelector('.sheet h3')?.textContent === ${JSON.stringify(first)}`, "the window detail did not open");
-      // only 3–4 March has a travel No: the first window is that one
-      await must(p, "[...document.querySelectorAll('.sheet p.muted')].some((e) => e.textContent === 'Travel day is a No for Ana')", "the travel No is not named");
+      // only 3–4 March has a travel day impossible: the first window is that one
+      await must(p, "[...document.querySelectorAll('.sheet p.muted')].some((e) => e.textContent === 'Travel day impossible for Ana')", "the impossible travel day is not named");
     },
   },
 
@@ -756,6 +815,7 @@ export const CASES = [
       await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 1, slots: [...free, "2027-01-16"] });
       await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 2, slots: ["2027-01-11"] });
       await call(base, "POST", `/api/polls/${id}/people/${b}/paint`, { status: 1, slots: free });
+      // an answer saved as "No" before 2026-12-21 (no such brush any more) still counts as impossible
       await call(base, "POST", `/api/polls/${id}/people/${b}/paint`, { status: 4, slots: ["2027-01-16"] });
       await open(p, base, `/p/${id}`);
       await click(p, ".win.first");
@@ -774,27 +834,51 @@ export const CASES = [
       await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 1, fill: { parts: "e" } });
       const { id: b } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
       await open(p, base, `/p/${id}`, { me: { id, pid: b } });
-      // a tap paints the whole day (all its parts)
+      // the header says which moments are asked; the legend says which band is which
+      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"We're voting for: the afternoon, the evening and the night\"", "the header does not say which moments are asked");
+      await must(p, "document.querySelector('.bands-legend')?.textContent === 'Each day, top to bottom: afternoon, evening, night'", "the band legend is missing or wrong");
+      // a tap paints the whole day (all its moments)
+      await must(p, "/Moment: Whole day/.test(document.querySelector('#moment')?.textContent || '')", "the moment button does not say the whole day");
       await press(p, day("2027-01-12"), 60);
       await serverHas(base, id, "Bo", { "2027-01-12:a": 1, "2027-01-12:e": 1, "2027-01-12:n": 1 }, "a tap did not paint every part");
-      // "Parts" mode: a tap paints the band under the finger (the last one: night)
-      await click(p, "#precise");
-      await click(p, '.brush[data-status="4"]');
-      const [x, y] = await centre(p, day("2027-01-14"), 0.88);
-      if (await isPhone(p)) {
-        await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-        await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      } else {
-        await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
-        await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
-      }
-      await serverHas(base, id, "Bo", { "2027-01-14:n": 4, "2027-01-14:a": 0 }, "parts mode did not paint only the night");
-      // a period in Parts mode (tap a start, long-press an end, both on the night band): only the nights
-      await press(p, day("2027-01-19"), 60, 0.88);
-      await press(p, day("2027-01-21"), 700, 0.88);
-      await serverHas(base, id, "Bo", { "2027-01-19:n": 4, "2027-01-20:n": 4, "2027-01-21:n": 4, "2027-01-20:a": 0, "2027-01-20:e": 0, "2027-01-21:a": 0 }, "the long-press in Parts mode did not paint only the nights");
+      // the Moment button offers the whole day and only the poll's moments
+      await click(p, "#moment");
+      await must(p, "[...document.querySelectorAll('.sheet .opt')].map((o) => o.id).join() === 'moment-all,moment-a,moment-e,moment-n'", "the moment sheet does not offer the poll's moments");
+      await click(p, "#moment-n");
+      await must(p, "!document.querySelector('.sheet') && /Moment: Night/.test(document.querySelector('#moment').textContent)", "picking Night did not close the sheet and show it on the button");
+      // opened again, the sheet tells assistive tech which moment is picked
+      await click(p, "#moment");
+      await must(p, "document.querySelector('#moment-n')?.getAttribute('aria-pressed') === 'true' && ['moment-all', 'moment-a', 'moment-e'].every((i) => document.getElementById(i)?.getAttribute('aria-pressed') === 'false')", "the picked moment is not pressed for assistive tech");
+      await click(p, "#moment-n");
+      await must(p, "!document.querySelector('.sheet')", "picking Night again did not close the sheet");
+      await must(p, "document.querySelector('.bands-legend')?.textContent === 'You are filling only: Night (bottom band)'", "the legend does not say which band is filled");
+      await must(p, "(() => { const b = document.querySelectorAll('.day[data-date=\"2027-01-13\"] .band-part'); return b[0].classList.contains('dim') && b[1].classList.contains('dim') && !b[2].classList.contains('dim'); })()", "the other moments are not dimmed");
+      // a tap anywhere on the day (here its top, the afternoon band) paints only the night
+      await click(p, '.brush[data-status="3"]');
+      await press(p, day("2027-01-14"), 60, 0.15);
+      await serverHas(base, id, "Bo", { "2027-01-14:n": 3, "2027-01-14:a": 0, "2027-01-14:e": 0 }, "with Night picked, a tap did not paint only the night");
+      // a period (tap a start, long-press an end): only the nights
+      await press(p, day("2027-01-19"), 60);
+      await press(p, day("2027-01-21"), 700);
+      await serverHas(base, id, "Bo", { "2027-01-19:n": 3, "2027-01-20:n": 3, "2027-01-21:n": 3, "2027-01-20:a": 0, "2027-01-20:e": 0, "2027-01-21:a": 0 }, "the long-press with Night picked did not paint only the nights");
+      // a quick fill too: every weekend night, nothing else
+      await click(p, '.brush[data-status="2"]');
+      await click(p, "#fill");
+      await must(p, "/Only: Night/.test(document.querySelector('.sheet').textContent)", "the fill sheet does not say it fills only the night");
+      await click(p, "#fill-weekends");
+      await serverHas(base, id, "Bo", { "2027-01-16:n": 2, "2027-01-17:n": 2, "2027-01-30:n": 2, "2027-01-16:a": 0, "2027-01-16:e": 0, "2027-01-15:n": 0 }, "the weekend fill with Night picked did not fill only the weekend nights");
+      // back to the whole day: a tap paints every moment again
+      await click(p, "#moment");
+      await click(p, "#moment-all");
+      await click(p, '.brush[data-status="1"]');
+      await press(p, day("2027-01-26"), 60);
+      await serverHas(base, id, "Bo", { "2027-01-26:a": 1, "2027-01-26:e": 1, "2027-01-26:n": 1 }, "back on the whole day, a tap did not paint every moment");
+      // the screenshot shows Night picked
+      await click(p, "#moment");
+      await click(p, "#moment-n");
       // the number of a day in parts reads on its blank bands (ink with a halo, not white as on a filled day)
       await must(p, "getComputedStyle(document.querySelector('.day[data-date=\"2027-01-20\"] .num')).color !== 'rgb(255, 255, 255)'", "the day number is white over blank parts");
+      await must(p, "[...document.querySelectorAll('.bands-legend .mini i')].map((i) => i.className).join() === 's0 dim,s0 dim,s1'", "the legend's small disc does not light only the night");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -811,6 +895,95 @@ export const CASES = [
       await open(p, base, `/p/${id}`);
       await click(p, '[data-tab="all"]');
       await must(p, "/Evening/.test(document.querySelector('.win.first .when').textContent)", "the best moment is not an evening");
+      await p.evaluate("scrollTo(0, 0)");
+    },
+  },
+
+  {
+    id: "D3-moment-sheet", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      // in French, as the owner's mock-up: an afternoon + evening poll with a description
+      const { id } = await call(base, "POST", "/api/polls", {
+        title: "Apéro de Noël", description: "On se retrouve chez Léa, chacun apporte un truc à boire.\nDites-moi vos créneaux avant le 31 !",
+        kind: "moment", precision: "quarter", parts: "ae", start: "2027-01-04", end: "2027-01-31", weekdays: "1111111",
+      });
+      const { id: a } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Ana" });
+      await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 1, slots: ["2027-01-08:e", "2027-01-09:e", "2027-01-15:e", "2027-01-16:a"] });
+      await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 2, slots: ["2027-01-09:a"] });
+      await open(p, base, `/p/${id}`, { lang: "fr", me: { id, pid: a } });
+      // the line under the title, then the organizer's description
+      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"On vote pour : l'après-midi et la soirée\"", "the header does not say which moments are asked");
+      await must(p, "(() => { const a = document.querySelector('.poll-head .asks'); const d = document.querySelector('.poll-head .desc'); return !!a && !!d && !!(a.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING); })()", "the description is not after the \"voting for\" line");
+      await must(p, "document.querySelector('.bands-legend')?.textContent === 'Chaque jour, de haut en bas : après-midi, soirée'", "the band legend is missing or wrong");
+      await p.evaluate("scrollTo(0, 0)");
+      await click(p, "#moment");
+      await must(p, "document.querySelector('.sheet h3')?.textContent === 'Quel moment remplir ?' && [...document.querySelectorAll('.sheet .opt strong')].map((o) => o.textContent).join('|') === 'Toute la journée|Après-midi|Soirée'", "the moment sheet is not in French or does not list the poll's moments");
+      await must(p, "[...document.querySelectorAll('.sheet .opt small')].map((o) => o.textContent).join('|') === 'les 2 moments à la fois|bande du haut|bande du bas'", "the moment sheet does not say where each moment is drawn");
+    },
+  },
+
+  {
+    id: "D4-moments-edited", path: "/", mask: [".expiry", "#toast"],
+    steps: async (p, base) => {
+      const { id } = await call(base, "POST", "/api/polls", {
+        title: "Team dinner", description: "", kind: "moment", precision: "quarter", parts: "aen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111111",
+      });
+      const { id: bo } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
+      // an old "No" (saved before 2026-12-21) on a moment: drawn blank in Fill and in the Table, never red
+      await call(base, "POST", `/api/polls/${id}/people/${bo}/paint`, { status: 1, slots: ["2027-01-20:a"] });
+      await call(base, "POST", `/api/polls/${id}/people/${bo}/paint`, { status: 4, slots: ["2027-01-20:n"] });
+      await open(p, base, `/p/${id}`, { me: { id, pid: bo } });
+      await must(p, "[...document.querySelectorAll('.day[data-date=\"2027-01-20\"] .band-part')].map((b) => b.classList[1]).join() === 's1,s0,s0' && !document.querySelector('.band-part.s4')", "an old No on a moment is not drawn blank in Fill");
+      await click(p, '[data-tab="table"]');
+      await must(p, "document.querySelectorAll('.grid-table td.s1').length === 1 && !document.querySelector('.grid-table td.s4')", "an old No on a moment is not drawn blank in the Table");
+      await click(p, '[data-tab="me"]');
+      // a moment picked here does not change the legend of Everyone, which still names every band
+      await click(p, "#moment");
+      await click(p, "#moment-e");
+      await must(p, "/Moment: Evening/.test(document.querySelector('#moment').textContent)", "Evening was not picked");
+      await click(p, '[data-tab="all"]');
+      await must(p, "document.querySelector('.bands-legend')?.textContent === 'Each day, top to bottom: afternoon, evening, night'", "the Everyone legend follows the moment picked for filling");
+      await click(p, '[data-tab="me"]');
+      await must(p, "document.querySelector('.bands-legend')?.textContent === 'You are filling only: Evening (band 2)'", "back on Fill, the legend does not say the moment picked");
+      // a save from elsewhere (live update) keeps the moment picked
+      await call(base, "POST", `/api/polls/${id}/people/${bo}/paint`, { status: 1, slots: ["2027-01-05:a"] });
+      await must(p, "document.querySelector('.day[data-date=\"2027-01-05\"] .band-part')?.classList.contains('s1')", "the live update did not arrive");
+      await must(p, "/Moment: Evening/.test(document.querySelector('#moment')?.textContent || '')", "a live update dropped the moment picked");
+      // so does an edit of the poll that keeps that moment; a tap still paints only the evening
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "ae" });
+      await must(p, "document.querySelectorAll('.day[data-date=\"2027-01-14\"] .band-part').length === 2", "the edit did not arrive");
+      await must(p, "/Moment: Evening/.test(document.querySelector('#moment')?.textContent || '')", "an edit that keeps the evening dropped the moment picked");
+      await click(p, '.brush[data-status="1"]');
+      await press(p, day("2027-01-14"), 60);
+      await serverHas(base, id, "Bo", { "2027-01-14:e": 1, "2027-01-14:a": 0 }, "after an edit that keeps the evening, a tap did not paint only the evening");
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "aen" });
+      await must(p, "document.querySelectorAll('.day[data-date=\"2027-01-14\"] .band-part').length === 3", "the night did not come back");
+      // Night picked, then someone removes the night from the poll (another device): the page goes back
+      // to the whole day, nothing is dimmed, and a tap paints every moment left
+      await click(p, "#moment");
+      await click(p, "#moment-n");
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "ae" });
+      await must(p, "document.querySelectorAll('.day[data-date=\"2027-01-12\"] .band-part').length === 2", "the page did not load the poll's new moments");
+      await must(p, "/Moment: Whole day/.test(document.querySelector('#moment').textContent) && !document.querySelector('.band-part.dim')", "a moment the poll no longer has is still picked");
+      await click(p, '.brush[data-status="1"]');
+      await press(p, day("2027-01-12"), 60);
+      await serverHas(base, id, "Bo", { "2027-01-12:a": 1, "2027-01-12:e": 1 }, "after the edit, a tap did not paint every moment left");
+      // a poll with a single moment, the one picked: no Moment button, no band legend, nothing picked any more
+      // (the fill sheet says no "Only:"), the header names it, a tap paints it
+      await click(p, "#moment");
+      await click(p, "#moment-e");
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "e" });
+      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"We're voting for: the evening\"", "a 1-moment poll does not say which moment is asked");
+      await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.band-part.dim')", "a 1-moment poll shows moment controls, or keeps a moment picked");
+      await click(p, "#fill");
+      await must(p, "!!document.querySelector('.sheet') && !/Only:/.test(document.querySelector('.sheet').textContent)", "on a 1-moment poll the fill sheet still says it fills only the moment picked before");
+      await click(p, ".sheet .x");
+      await press(p, day("2027-01-13"), 60);
+      await serverHas(base, id, "Bo", { "2027-01-13:e": 1 }, "on a 1-moment poll, a tap did not paint the moment");
+      // back to 2 moments: the moment picked before the 1-moment edit does not come back
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "ae" });
+      await must(p, "document.querySelectorAll('.day[data-date=\"2027-01-13\"] .band-part').length === 2", "the page did not load the 2 moments again");
+      await must(p, "/Moment: Whole day/.test(document.querySelector('#moment')?.textContent || '') && !document.querySelector('.band-part.dim')", "the moment picked before the 1-moment edit came back");
       await p.evaluate("scrollTo(0, 0)");
     },
   },

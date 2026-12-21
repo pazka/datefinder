@@ -14,7 +14,12 @@ export const MAYBE = 2;
 export const IFNEEDED = 3;
 export const NO = 4;
 export const STATUSES = [YES, MAYBE, IFNEEDED, NO];
-/** Score of a status in the recap (BRIEF D13). A blank scores nothing and is counted apart. */
+/**
+ * Blank = impossible (owner, 2026-12-21, BRIEF D3): once a person has filled anything, every slot they
+ * left blank counts as NO. A person who has filled nothing has not answered yet and is left out of the
+ * recap and the heat. NO (4) is no longer painted by the page; answers saved with it before still count
+ * as impossible, and the API still accepts it.
+ */
 export const VALUE = [0, 1, 0.6, 0.3, 0];
 /** How bad a status is when a person's window takes its worst day: No, then blank, then If needed... */
 const BADNESS = [3, 0, 1, 2, 4];
@@ -252,6 +257,16 @@ export function expandFill(s, req) {
   return null;
 }
 
+/** True once a person has filled at least one slot (BRIEF D3: their blanks then mean "impossible"). */
+export function hasAnswered(person) {
+  return person.answers.size > 0;
+}
+
+/** Status of an answering person on a slot: a blank is impossible (NO). */
+function statusOf(person) {
+  return (k) => person.answers.get(k) || NO;
+}
+
 /** Status of a person on a day: the worst of its enabled parts (No, then blank, If needed, Maybe, Yes). */
 function dayStatus(get, date, parts) {
   if (!parts.length) return get(date);
@@ -271,17 +286,20 @@ function worse(a, b) {
 
 /**
  * Per day (and per part when the poll has parts): how many people chose each status, and the score
- * (sum of VALUE / people). For the Everyone calendar.
+ * (sum of VALUE / people who answered). For the Everyone calendar.
+ * counts[NO] = impossible (left blank or No by someone who answered); counts[BLANK] = has not answered.
  * people: [{ id, name, answers: Map(slot -> status) }]
  */
 export function heat(s, people) {
   const out = new Map();
-  const n = people.length;
+  const answering = people.filter(hasAnswered);
+  const n = answering.length;
+  const waiting = people.length - n;
   for (const k of slotsOf(s)) {
-    const c = [0, 0, 0, 0, 0];
+    const c = [waiting, 0, 0, 0, 0];
     let score = 0;
-    for (const p of people) {
-      const v = p.answers.get(k) || 0;
+    for (const p of answering) {
+      const v = statusOf(p)(k);
       c[v]++;
       score += VALUE[v];
     }
@@ -332,19 +350,20 @@ export function travelOf(s, person) {
 }
 
 /**
- * How one person stands in a window: { status, value, travelNo }.
- * status: the worst status over the window's days (blank when a day is blank and none is No).
- * Travel (BRIEF Q34): whole day → the day before and after count like window days, except that a blank
- * there is ignored; half a day → the last part of the day before and the first part of the day after
- * when the poll has parts, else the neighbour days at half weight (a No there only lowers the score).
+ * How one person who answered stands in a window: { status, value, travelNo }.
+ * status: the worst status over the window's days; a blank slot is impossible (NO, BRIEF D3).
+ * Travel (BRIEF Q34): whole day → the day before and after count like window days; half a day → the
+ * last part of the day before and the first part of the day after when the poll has parts, else the
+ * neighbour days at half weight (impossible there only lowers the score). A travel day outside the
+ * poll's days is not asked, so it costs nothing.
  */
 export function personInWindow(s, win, person, allowed) {
   const parts = partsOf(s);
-  const get = (k) => person.answers.get(k) || 0;
+  const get = statusOf(person);
   let status = YES;
   if (win.slot) status = get(win.slot);
   else for (const d of win.days) status = worse(status, dayStatus(get, d, parts));
-  let value = status === BLANK ? 0 : VALUE[status];
+  let value = VALUE[status];
   let travelNo = false;
   const travel = travelOf(s, person);
   if (travel !== "none" && !win.slot && status !== NO) {
@@ -359,7 +378,6 @@ export function personInWindow(s, win, person, allowed) {
     }
     const half = travel === "half" && !parts.length;
     for (const v of around) {
-      if (!v) continue; // nobody can be asked to fill the days outside: a blank there costs nothing
       if (half) {
         value = Math.min(value, 0.5 + 0.5 * VALUE[v]);
       } else if (v === NO) {
@@ -374,14 +392,16 @@ export function personInWindow(s, win, person, allowed) {
 }
 
 /**
- * The recap (BRIEF D13): every window scored, then the best ones that do not overlap.
- * Order: fewest No, then highest score, then fewest blanks, then earliest.
- * Returns { windows: [...top], total } where each window has
- *   days, slot?, no, score, blank, counts [blank, yes, maybe, ifneeded, no], who { status: [names] },
+ * The recap (BRIEF D13): every window scored over the people who answered, then the best ones that do
+ * not overlap. Order: fewest impossible, then highest score, then earliest.
+ * Returns { windows: [...top], total, waiting: [names who have not answered] } where each window has
+ *   days, slot?, no (impossible), score, counts [_, yes, maybe, ifneeded, impossible], who { status: [names] },
  *   travelNo [names], extend? (several days only, see `extension`).
  */
-export function rank(s, people, top = LIMITS.topWindows) {
-  if (!people.length) return { windows: [], total: 0 };
+export function rank(s, everyone, top = LIMITS.topWindows) {
+  const people = everyone.filter(hasAnswered);
+  const waiting = everyone.filter((p) => !hasAnswered(p)).map((p) => p.name);
+  if (!people.length) return { windows: [], total: 0, waiting };
   const allowed = new Set(daysOf(s));
   const scored = [];
   for (const win of windowsOf(s)) {
@@ -396,9 +416,9 @@ export function rank(s, people, top = LIMITS.topWindows) {
       if (r.travelNo) travelNo.push(p.name);
       score += r.value;
     }
-    scored.push({ ...win, counts, who, travelNo, no: counts[NO], blank: counts[BLANK], score: Math.round(score * 1000) / 1000 });
+    scored.push({ ...win, counts, who, travelNo, no: counts[NO], score: Math.round(score * 1000) / 1000 });
   }
-  scored.sort((x, y) => x.no - y.no || y.score - x.score || x.blank - y.blank || cmpWin(x, y));
+  scored.sort((x, y) => x.no - y.no || y.score - x.score || cmpWin(x, y));
   const picked = [];
   const used = new Set();
   for (const w of scored) {
@@ -409,7 +429,7 @@ export function rank(s, people, top = LIMITS.topWindows) {
     picked.push(w);
   }
   if (s.kind === "days") for (const w of picked) w.extend = extension(s, w, people, allowed);
-  return { windows: picked, total: scored.length };
+  return { windows: picked, total: scored.length, waiting };
 }
 
 function cmpWin(x, y) {
@@ -419,8 +439,8 @@ function cmpWin(x, y) {
 }
 
 /**
- * How far a several-days window can stretch (BRIEF D6, Q33). The people who can make the core (not No,
- * not blank) are followed outward, up to 3 allowed days on each side: before[k] / after[k] = how many of
+ * How far a several-days window can stretch (BRIEF D6, Q33). The people (who answered) who can make
+ * the core (not impossible) are followed outward, up to 3 allowed days on each side: before[k] / after[k] = how many of
  * them are still free (not No, not blank) on every one of the k first extra days of that side.
  * best: the longest stretch that keeps all of them ({ from, to, length, kept, of }), or null.
  * drop: for each extra day, the names that cannot make it.

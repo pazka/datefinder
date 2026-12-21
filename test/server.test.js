@@ -241,11 +241,12 @@ test("painting: strokes, quick fills, only blanks, eraser; read back as one char
   assert.equal(await answers(), "1100000");
   await paint({ status: 4, fill: { weekdays: "0000011" } });
   assert.equal(await answers(), "1100044");
+  // "only blank days": an old No (4, saved by a page from before 2026-12-21) is blank too (D3)
   await paint({ status: 2, fill: {}, onlyBlank: true });
-  assert.equal(await answers(), "1122244");
+  assert.equal(await answers(), "1122222");
   await paint({ status: 0, slots: ["2027-03-02"] });
-  assert.equal(await answers(), "1022244");
-  r = await paint({ status: 4, slots: ["2027-03-06"] }); // already No: nothing changes
+  assert.equal(await answers(), "1022222");
+  r = await paint({ status: 2, slots: ["2027-03-06"] }); // already Maybe: nothing changes
   assert.equal(r.json.changed, 0);
   assert.equal((await paint({ status: 7, slots: [] })).json.error, "bad_status");
   assert.equal((await paint({ status: 1 })).json.error, "bad_slots");
@@ -254,12 +255,12 @@ test("painting: strokes, quick fills, only blanks, eraser; read back as one char
     const r = await s.call("POST", `/api/polls/${id}/people/${pid}/paint`, { status: 3, fill }, { as: "203.0.113.250" });
     assert.deepEqual(r.json, { error: "bad_slots", field: "slots" }, JSON.stringify(fill));
   }
-  assert.equal(await answers(), "1022244");
+  assert.equal(await answers(), "1022222");
   assert.equal((await paint({ status: 1, slots: Array(601).fill("2027-03-01") })).status, 400);
   // every change is recorded with what it replaced (Q39)
   const log = s.store.changes(id);
   assert.deepEqual(log[0].data, { person: pid, status: 0, before: { "2027-03-02": 1 } });
-  assert.deepEqual(log[1].data.before, { "2027-03-03": 0, "2027-03-04": 0, "2027-03-05": 0 });
+  assert.deepEqual(log[1].data.before, { "2027-03-03": 0, "2027-03-04": 0, "2027-03-05": 0, "2027-03-06": 4, "2027-03-07": 4 });
   assert.deepEqual(log[2].data, { person: pid, status: 4, before: { "2027-03-06": 0, "2027-03-07": 0 } });
 });
 

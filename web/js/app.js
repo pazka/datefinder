@@ -8,7 +8,7 @@ import { api, ApiError, watch } from "./api.js";
 import { DICT, detectLang, getLang, longDate, monthTitle, setLang, shortDate, t, dateFromMs } from "./i18n.js";
 import {
   BLANK, IFNEEDED, LIMITS, MAYBE, NO, YES, KINDS, PRECISIONS, TRAVELS, WARN_DAYS,
-  addDays, dayNumber, daysOf, decodeAnswers, defaultsFor, expandFill, heat, normalizeSettings, partsOf, rank,
+  addDays, dayNumber, daysOf, decodeAnswers, defaultsFor, expandFill, hasAnswered, heat, normalizeSettings, partsOf, rank,
   slotKey, slotsOf, weekday, FLEX, defaultFlex, suggestRange,
 } from "./model.js";
 
@@ -89,7 +89,29 @@ function rememberPoll(id, title) {
   local.set("polls", list.slice(0, 30));
 }
 
-const STATUS_NAMES = { [YES]: "status1", [MAYBE]: "status2", [IFNEEDED]: "status3", [NO]: "status4", [BLANK]: "status0" };
+// Blank = impossible (BRIEF D3, owner 2026-12-21): there is no "No" brush any more. NO is how the
+// model reports an impossible slot of someone who answered; BLANK names the people who have not answered.
+const STATUS_NAMES = { [YES]: "status1", [MAYBE]: "status2", [IFNEEDED]: "status3", [NO]: "impossible", [BLANK]: "waiting" };
+const BRUSHES = [YES, MAYBE, IFNEEDED, BLANK];
+const brushName = (st) => (st === BLANK ? t("eraser") : t(STATUS_NAMES[st]));
+/** How a saved answer is drawn: an old "No" (saved before 2026-12-21) looks like a blank, as it means the same. */
+const shown = (v) => (v === NO ? BLANK : v || BLANK);
+
+/** "the afternoon and the evening" */
+function partsPhrase(parts) {
+  const words = parts.map((p) => t(`partPhrase_${p}`));
+  return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} ${t("and")} ${words[words.length - 1]}`;
+}
+/** Where a part is drawn in a day's disc: "top band", "bottom band", "band 2". */
+function bandPos(parts, p) {
+  const i = parts.indexOf(p);
+  return i === 0 ? t("bandTop") : i === parts.length - 1 ? t("bandBottom") : t("bandN", { n: i + 1 });
+}
+/** A small disc split in bands, `lit` coloured (all of them when null). */
+function miniDisc(parts, lit) {
+  return h("span", { class: "mini", "aria-hidden": "true" },
+    parts.map((p) => h("i", { class: lit === null || lit === p ? "s1" : "s0 dim" })));
+}
 
 /* ---------- language + header ---------- */
 
@@ -179,8 +201,8 @@ function homePage() {
 
 function legend() {
   return h("ul", { class: "legend" },
-    [YES, MAYBE, IFNEEDED, NO, BLANK].map((s) =>
-      h("li", {}, h("span", { class: `dot s${s}`, "aria-hidden": "true" }), t(STATUS_NAMES[s]))));
+    BRUSHES.map((s) =>
+      h("li", {}, h("span", { class: `dot s${s}`, "aria-hidden": "true" }), s === BLANK ? t("blankMeans") : t(STATUS_NAMES[s]))));
 }
 
 /* ---------- creator guide (BRIEF D6) ---------- */
@@ -480,7 +502,7 @@ function windowLabel(s, w) {
 function pollPage(id) {
   const P = {
     id, data: null, s: null, slots: [], people: [], me: local.get(`me.${id}`), tab: "me", brush: YES,
-    precise: false, undo: [], inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
+    part: null, undo: [], inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
     heard: 0, pressing: false,
     renaming: false, editing: false, version: 0, notFound: false, editErrors: {},
   };
@@ -493,6 +515,8 @@ function pollPage(id) {
     P.version = Math.max(P.version, view.version);
     P.slots = slotsOf(P.s);
     P.people = view.people.map((p) => ({ id: p.id, name: p.name, travel: p.travel, answers: decodeAnswers(P.slots, p.answers) }));
+    const parts = partsOf(P.s);
+    if (P.part && (parts.length < 2 || !parts.includes(P.part))) P.part = null; // the poll's moments changed
     if (P.me !== null && !P.people.some((p) => p.id === P.me)) setMe(null);
     rememberPoll(P.id, P.s.title);
     document.title = `${P.s.title} · datefinder`;
@@ -609,33 +633,32 @@ function pollPage(id) {
 
   function quickFill(fill, onlyBlank = false) {
     const me = mePerson();
+    if (P.part) fill = { ...fill, parts: P.part };
     let slots = expandFill(P.s, { fill }) || [];
-    if (onlyBlank) slots = slots.filter((k) => !me.answers.get(k));
+    if (onlyBlank) slots = slots.filter((k) => shown(me.answers.get(k)) === BLANK); // an old No is blank too
     paintSlots(slots, P.brush, { body: { fill, onlyBlank } });
     closeSheet();
   }
 
   /* ---- gestures on the calendar (BRIEF D11) ---- */
 
-  function slotsForCell(cell, part) {
+  /** The slots a touch on a day paints: the chosen moment, else every moment of the day. */
+  function slotsForCell(cell) {
     const d = cell.dataset.date;
     const parts = partsOf(P.s);
     if (!parts.length) return [d];
-    if (P.precise && part) return [slotKey(d, part)];
+    if (P.part) return [slotKey(d, P.part)];
     return parts.map((p) => slotKey(d, p));
   }
 
-  function partAt(cell, y) {
-    const parts = partsOf(P.s);
-    if (!parts.length || !P.precise) return null;
-    const r = cell.querySelector(".disc").getBoundingClientRect();
-    const i = Math.min(parts.length - 1, Math.max(0, Math.floor(((y - r.top) / r.height) * parts.length)));
-    return parts[i];
+  function bandClass(date, p) {
+    const me = mePerson();
+    return `band-part s${shown(me.answers.get(slotKey(date, p)))} ${P.part && P.part !== p ? "dim" : ""}`;
   }
 
-  function paintCellLocal(g, cell, part) {
+  function paintCellLocal(g, cell) {
     const me = mePerson();
-    for (const k of slotsForCell(cell, part)) {
+    for (const k of slotsForCell(cell)) {
       if (g.slots.has(k)) continue;
       g.slots.add(k);
       if (!g.before.has(k)) g.before.set(k, me.answers.get(k) || BLANK);
@@ -651,9 +674,9 @@ function pollPage(id) {
     const d = cell.dataset.date;
     const parts = partsOf(P.s);
     if (!parts.length) {
-      cell.querySelector(".disc").className = `disc s${me.answers.get(d) || 0}`;
+      cell.querySelector(".disc").className = `disc s${shown(me.answers.get(d))}`;
     } else {
-      cell.querySelectorAll(".band-part").forEach((b) => (b.className = `band-part s${me.answers.get(slotKey(d, b.dataset.part)) || 0}`));
+      cell.querySelectorAll(".band-part").forEach((b) => (b.className = bandClass(d, b.dataset.part)));
     }
   }
 
@@ -670,7 +693,7 @@ function pollPage(id) {
         send(() => api.paint(P.id, me.id, { status: P.brush, slots: chunk })).catch(() => {});
       }
     }
-    if (g.last) P.anchor = { date: g.last.dataset.date, part: g.part };
+    if (g.last) P.anchor = { date: g.last.dataset.date };
     if (!local.get("hint.period") && changed.size) {
       local.set("hint.period", true);
       toast(t("hintPeriod"), 4500);
@@ -678,12 +701,12 @@ function pollPage(id) {
     render();
   }
 
-  function periodPaint(fromDate, toDate, part) {
+  function periodPaint(fromDate, toDate) {
     const fill = { from: fromDate, to: toDate };
-    if (part && P.precise) fill.parts = part;
+    if (P.part) fill.parts = P.part;
     const slots = expandFill(P.s, { fill }) || [];
     paintSlots(slots, P.brush, { body: { fill } });
-    P.anchor = { date: toDate, part };
+    P.anchor = { date: toDate };
   }
 
   function attachGestures(grid) {
@@ -692,14 +715,14 @@ function pollPage(id) {
       if (!cell || !mePerson() || e.button > 0) return;
       const mouse = e.pointerType === "mouse";
       const g = {
-        id: e.pointerId, mouse, x: e.clientX, y: e.clientY, cell, part: partAt(cell, e.clientY),
+        id: e.pointerId, mouse, x: e.clientX, y: e.clientY, cell,
         started: false, done: false, slots: new Set(), before: new Map(), last: null, timer: null,
       };
       P.gesture = g;
       if (mouse) {
         e.preventDefault();
         g.started = true;
-        paintCellLocal(g, cell, g.part);
+        paintCellLocal(g, cell);
       }
       // long-press: paints the whole period from the previous day touched (BRIEF D11)
       g.timer = setTimeout(() => {
@@ -714,7 +737,7 @@ function pollPage(id) {
         g.done = true;
         P.gesture = null;
         navigator.vibrate?.(15);
-        periodPaint(P.anchor.date, cell.dataset.date, g.part);
+        periodPaint(P.anchor.date, cell.dataset.date);
       }, 450);
     });
     grid.addEventListener("pointermove", (e) => {
@@ -730,11 +753,11 @@ function pollPage(id) {
         // touch: a horizontal drag paints, a vertical one scrolls the page
         if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
           g.started = true;
-          paintCellLocal(g, g.cell, g.part);
+          paintCellLocal(g, g.cell);
         } else return;
       }
       const el = document.elementFromPoint(e.clientX, e.clientY)?.closest(".day.on");
-      if (el) paintCellLocal(g, el, partAt(el, e.clientY) || g.part);
+      if (el) paintCellLocal(g, el);
     });
     const end = (e, cancelled) => {
       const g = P.gesture;
@@ -746,7 +769,7 @@ function pollPage(id) {
           P.gesture = null;
           return settle();
         }
-        paintCellLocal(g, g.cell, g.part); // a tap
+        paintCellLocal(g, g.cell); // a tap
       }
       commitGesture(g);
     };
@@ -772,8 +795,9 @@ function pollPage(id) {
     let title = "";
     let body = [];
     if (kind === "fill") {
-      title = `${t("fillAll")} ${t("fillApply", { status: t(STATUS_NAMES[P.brush]) })}`;
+      title = `${t("fillAll")} ${t("fillApply", { status: P.brush === BLANK ? t("status0") : t(STATUS_NAMES[P.brush]) })}`;
       body = h("div", { class: "sheet-actions" },
+        P.part ? h("p", { class: "muted", text: t("fillOnly", { part: t(`part_${P.part}`) }) }) : null,
         h("button", { type: "button", class: "btn", id: "fill-weekends", text: t("fillWeekends"), onclick: () => quickFill({ weekdays: "0000011" }) }),
         h("button", { type: "button", class: "btn", id: "fill-weekdays", text: t("fillWeekdays"), onclick: () => quickFill({ weekdays: "1111100" }) }),
         h("button", { type: "button", class: "btn", id: "fill-blanks", text: t("fillBlanks"), onclick: () => quickFill({}, true) }));
@@ -782,7 +806,8 @@ function pollPage(id) {
       const keys = data.part ? [slotKey(data.date, data.part)] : partsOf(P.s).length ? partsOf(P.s).map((p) => slotKey(data.date, p)) : [data.date];
       body = keys.map((k) => {
         const [, p] = k.split(":");
-        const groups = [YES, MAYBE, IFNEEDED, NO, BLANK].map((st) => [st, P.people.filter((x) => (x.answers.get(k) || 0) === st).map((x) => x.name)]);
+        const statusIn = (x) => (hasAnswered(x) ? x.answers.get(k) || NO : BLANK);
+        const groups = [YES, MAYBE, IFNEEDED, NO, BLANK].map((st) => [st, P.people.filter((x) => statusIn(x) === st).map((x) => x.name)]);
         return h("div", { class: "who" },
           keys.length > 1 ? h("h4", { text: t(`part_${p}`) }) : null,
           groups.filter(([, names]) => names.length).map(([st, names]) =>
@@ -792,11 +817,22 @@ function pollPage(id) {
       const w = data;
       title = windowLabel(P.s, w);
       body = [
-        [YES, MAYBE, IFNEEDED, NO, BLANK].filter((st) => w.who[st].length).map((st) =>
+        [YES, MAYBE, IFNEEDED, NO].filter((st) => w.who[st].length).map((st) =>
           h("p", { class: "who-line" }, h("span", { class: `tag s${st}`, text: `${t(STATUS_NAMES[st])} · ${w.who[st].length}` }), " ", w.who[st].join(", "))),
+        (P.waiting || []).length ? h("p", { class: "who-line" }, h("span", { class: "tag s0", text: `${t("waiting")} · ${P.waiting.length}` }), " ", P.waiting.join(", ")) : null,
         w.travelNo.length ? h("p", { class: "muted", text: t("travelNo", { names: w.travelNo.join(", ") }) }) : null,
         w.extend ? extendView(w.extend, true) : null,
       ];
+    } else if (kind === "moment") {
+      const parts = partsOf(P.s);
+      title = t("momentTitle");
+      const opt = (p) => h("button", {
+        type: "button", class: `opt ${P.part === p ? "on" : ""}`, id: `moment-${p || "all"}`, "aria-pressed": P.part === p ? "true" : "false",
+        onclick: () => { P.part = p; closeSheet(); },
+      }, miniDisc(parts, p), h("span", {}, h("strong", { text: p ? t(`part_${p}`) : t("wholeDay") }), h("small", { text: p ? bandPos(parts, p) : t("allMoments", { n: parts.length }) })));
+      body = h("div", { class: "sheet-actions" },
+        h("p", { class: "muted", text: t("momentHelp") }),
+        opt(null), parts.map(opt));
     } else if (kind === "person") {
       const p = P.people.find((x) => x.id === data);
       if (!p) return null;
@@ -842,6 +878,7 @@ function pollPage(id) {
     return h("header", { class: "band band-hero poll-head" },
       brandBar(),
       h("h1", { class: "poll-title", text: s.title }),
+      partsOf(s).length ? h("p", { class: "asks", text: t("askedFor", { parts: partsPhrase(partsOf(s)) }) }) : null,
       desc,
       h("div", { class: "head-actions" },
         h("button", {
@@ -862,9 +899,10 @@ function pollPage(id) {
   function recap() {
     const r = rank(P.s, P.people);
     P.windows = r.windows;
+    P.waiting = r.waiting;
     return h("section", { class: "band band-recap", "aria-label": t("bestDates") },
       h("h2", { class: "band-title", text: t("bestDates") }),
-      r.windows.length && P.people.some((p) => p.answers.size)
+      r.windows.length
         ? h("ol", { class: "recap" }, r.windows.map((w, i) =>
           h("li", {},
             h("button", {
@@ -878,10 +916,10 @@ function pollPage(id) {
             h("strong", { class: "when", text: windowLabel(P.s, w) }),
             h("span", { class: "counts" },
               [YES, MAYBE, IFNEEDED].map((st) => w.counts[st] ? h("span", { class: `n s${st}`, title: t(STATUS_NAMES[st]), text: String(w.counts[st]) }) : null),
-              w.no ? h("span", { class: "n s4", text: t("noCount", { n: w.no }) }) : null,
-              w.blank ? h("span", { class: "n s0", title: t("status0"), text: `${w.blank} ?` }) : null),
+              w.no ? h("span", { class: "n s4", text: t("noCount", { n: w.no }) }) : null),
             w.extend?.best ? h("span", { class: "ext", text: `↔ ${w.extend.best.length}` }) : null))))
-        : h("p", { class: "muted", text: t("noAnswersYet") }));
+        : h("p", { class: "muted", text: t("noAnswersYet") }),
+      r.windows.length && r.waiting.length ? h("p", { class: "waiting", text: t("waitingNames", { names: r.waiting.join(", ") }) }) : null);
   }
 
   function tabs() {
@@ -940,6 +978,7 @@ function pollPage(id) {
         TRAVELS.map((v) => h("option", { value: v, text: t(`travel_${v}`), selected: me.travel === v ? true : null }))))
       : null;
     return h("div", { class: "mebar" },
+      h("p", { class: "blank-hint", text: t("blankHint") }),
       h("p", {}, `${t("youAre")} `, h("strong", { text: me.name }), " · ",
         h("button", { type: "button", class: "link", text: t("change"), onclick: () => { setMe(null); render(); } }),
         " · ",
@@ -954,6 +993,17 @@ function pollPage(id) {
           } catch { /* toast shown */ }
         } })),
       travelSel);
+  }
+
+  /** What each band of a day's disc is, or which one the brush fills now (polls with 2 moments or more). */
+  function bandsLegend() {
+    const parts = partsOf(P.s);
+    if (parts.length < 2) return null;
+    const only = P.tab === "me" && P.part;
+    return h("p", { class: "bands-legend" }, miniDisc(parts, only ? P.part : null),
+      h("span", { text: only
+        ? t("fillingOnly", { part: t(`part_${P.part}`), pos: bandPos(parts, P.part) })
+        : t("bandsOrder", { parts: parts.map((p) => t(`part_${p}`).toLowerCase()).join(", ") }) }));
   }
 
   function months() {
@@ -992,10 +1042,10 @@ function pollPage(id) {
         const cell = h("div", { class: `day ${on ? "on" : "off"} ${date === td ? "today" : ""} ${weekday(n0 + i) >= 5 ? "we" : ""}`, dataset: { date } }, disc);
         if (on) {
           if (mode === "me" && me) {
-            if (!parts.length) disc.className = `disc s${me.answers.get(date) || 0}`;
+            if (!parts.length) disc.className = `disc s${shown(me.answers.get(date))}`;
             else {
               disc.classList.add("parts");
-              disc.append(...parts.map((p) => h("span", { class: `band-part s${me.answers.get(slotKey(date, p)) || 0}`, dataset: { part: p } })));
+              disc.append(...parts.map((p) => h("span", { class: bandClass(date, p), dataset: { part: p } })));
             }
           } else if (mode === "all") {
             const keys = parts.length ? parts.map((p) => slotKey(date, p)) : [date];
@@ -1004,8 +1054,8 @@ function pollPage(id) {
             const fill = (k) => {
               const x = hm.get(k);
               yes = Math.max(yes, x.counts[YES]);
-              if (x.counts[NO]) anyNo = true;
-              return x.counts[BLANK] === x.people ? null : heatColor(x.score);
+              if (x.counts[NO]) anyNo = true; // someone who answered cannot (left it blank)
+              return x.people ? heatColor(x.score) : null; // hatched until someone answers
             };
             if (!parts.length) {
               const c = fill(date);
@@ -1065,9 +1115,9 @@ function pollPage(id) {
         h("span", { class: "dn", text: p ? t(`part_${p}`).slice(0, 1) : String(Number(d.slice(8))) })));
     }
     const rows = P.people.map((person) =>
-      h("tr", { class: person.id === P.me ? "me" : "" },
-        h("th", { scope: "row" }, h("button", { type: "button", class: "who-btn", text: person.name, onclick: () => openSheet("person", person.id) })),
-        slots.map((k) => h("td", { class: `c s${person.answers.get(k) || 0}` }))));
+      h("tr", { class: `${person.id === P.me ? "me" : ""} ${hasAnswered(person) ? "" : "waiting"}` },
+        h("th", { scope: "row" }, h("button", { type: "button", class: "who-btn", text: person.name, title: hasAnswered(person) ? null : t("waiting"), onclick: () => openSheet("person", person.id) })),
+        slots.map((k) => h("td", { class: `c s${shown(person.answers.get(k))}` }))));
     return h("div", { class: "table-wrap" },
       P.people.length ? h("p", { class: "muted", text: t("table_hint") }) : null,
       h("div", { class: "scroller" }, h("table", { class: `grid-table ${parts.length ? "with-parts" : ""}` }, h("thead", {}, head), h("tbody", {}, rows))));
@@ -1076,8 +1126,13 @@ function pollPage(id) {
   function brushBar() {
     const parts = partsOf(P.s);
     return h("div", { class: "brushbar", role: "toolbar" },
+      parts.length > 1 ? h("button", {
+        type: "button", class: `moment ${P.part ? "on" : ""}`, id: "moment", "aria-haspopup": "dialog",
+        onclick: () => openSheet("moment"),
+      }, h("strong", { text: `${t("momentBtn", { name: P.part ? t(`part_${P.part}`) : t("wholeDay") })} ▾` }),
+      h("small", { text: P.part ? bandPos(parts, P.part) : t("momentsCount", { n: parts.length }) })) : null,
       h("div", { class: "brushes" },
-        [YES, MAYBE, IFNEEDED, NO, BLANK].map((st) =>
+        BRUSHES.map((st) =>
           h("button", {
             type: "button",
             class: `brush s${st} ${P.brush === st ? "on" : ""}`,
@@ -1085,10 +1140,9 @@ function pollPage(id) {
             title: st === IFNEEDED ? t("ifNeededHelp") : null,
             dataset: { status: String(st) },
             onclick: () => { P.brush = st; render(); },
-          }, h("span", { text: st === BLANK ? t("eraser") : t(STATUS_NAMES[st]) })))),
+          }, h("span", { text: brushName(st) })))),
       h("div", { class: "tools" },
         h("button", { type: "button", class: "tool", id: "fill", text: t("fillAll"), onclick: () => openSheet("fill") }),
-        parts.length ? h("button", { type: "button", class: `tool ${P.precise ? "on" : ""}`, id: "precise", "aria-pressed": P.precise ? "true" : "false", text: t("precise"), onclick: () => { P.precise = !P.precise; render(); } }) : null,
         h("button", { type: "button", class: "tool", id: "undo", disabled: !P.undo.length, text: `↶ ${t("undo")}`, onclick: undo })));
   }
 
@@ -1150,15 +1204,15 @@ function pollPage(id) {
       put(root, header(), editForm());
     } else {
       let content;
-      if (P.tab === "me") content = mePerson() ? [meBar(), calendar("me")] : [picker()];
-      else if (P.tab === "all") content = [h("section", { class: "band band-legend" }, legend()), calendar("all")];
+      if (P.tab === "me") content = mePerson() ? [meBar(), bandsLegend(), calendar("me")] : [picker()];
+      else if (P.tab === "all") content = [h("section", { class: "band band-legend" }, legend()), bandsLegend(), calendar("all")];
       else content = [table()];
       const fresh = local.get(`fresh.${P.id}`);
       put(root, 
         header(),
         recap(),
         tabs(),
-        h("main", { class: `page poll tab-${P.tab}` }, fresh ? h("p", { class: "fresh", text: t("deleteWarn") }) : null, content),
+        h("main", { class: `page poll tab-${P.tab} ${partsOf(P.s).length > 1 ? "with-moment" : ""}` }, fresh ? h("p", { class: "fresh", text: t("deleteWarn") }) : null, content),
         P.tab === "me" && mePerson() ? brushBar() : null,
         sheetView());
     }

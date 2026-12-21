@@ -340,7 +340,8 @@ export class Store {
 
   /**
    * One brush stroke or quick fill (BRIEF D11): `status` 0 (eraser) .. 4 on the slots of `req`
-   * ({ slots } or { fill }), `onlyBlank` to leave filled slots alone. Records what it replaced.
+   * ({ slots } or { fill }), `onlyBlank` to leave filled slots alone. 4 ("No") is no longer painted by
+   * the page (blank = impossible, D3) but is still accepted from an older page. Records what it replaced.
    */
   paint(pollId, personId, req, now = Date.now()) {
     const status = req?.status;
@@ -354,7 +355,8 @@ export class Store {
       for (const slot of slots) {
         const row = this.sql.cell.get(p.id, slot);
         const old = row ? Number(row.status) : BLANK;
-        if (req.onlyBlank && old !== BLANK) continue;
+        // an old "No" is blank now (BRIEF D3, 2026-12-21): "only blank days" fills it too
+        if (req.onlyBlank && old !== BLANK && old !== NO) continue;
         if (old === status) continue;
         before[slot] = old;
         if (status === BLANK) this.sql.clearCell.run(p.id, slot);
