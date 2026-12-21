@@ -860,7 +860,7 @@ export const CASES = [
         kind: "moment", precision: "quarter", parts: "ae", start: "2027-01-04", end: "2027-01-31", weekdays: "1111111",
       });
       const { id: a } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Ana" });
-      await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 1, slots: ["2027-01-08:e", "2027-01-09", "2027-01-15:e", "2027-01-16:a"] });
+      await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 1, slots: ["2027-01-08:e", "2027-01-09:e", "2027-01-15:e", "2027-01-16:a"] });
       await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 2, slots: ["2027-01-09:a"] });
       await open(p, base, `/p/${id}`, { lang: "fr", me: { id, pid: a } });
       // the line under the title, then the organizer's description
@@ -871,6 +871,44 @@ export const CASES = [
       await click(p, "#moment");
       await must(p, "document.querySelector('.sheet h3')?.textContent === 'Quel moment remplir ?' && [...document.querySelectorAll('.sheet .opt strong')].map((o) => o.textContent).join('|') === 'Toute la journée|Après-midi|Soirée'", "the moment sheet is not in French or does not list the poll's moments");
       await must(p, "[...document.querySelectorAll('.sheet .opt small')].map((o) => o.textContent).join('|') === 'les 2 moments à la fois|bande du haut|bande du bas'", "the moment sheet does not say where each moment is drawn");
+    },
+  },
+
+  {
+    id: "D4-moments-edited", path: "/", mask: [".expiry", "#toast"],
+    steps: async (p, base) => {
+      const { id } = await call(base, "POST", "/api/polls", {
+        title: "Team dinner", description: "", kind: "moment", precision: "quarter", parts: "aen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111111",
+      });
+      const { id: bo } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
+      await open(p, base, `/p/${id}`, { me: { id, pid: bo } });
+      // a moment picked here does not change the legend of Everyone, which still names every band
+      await click(p, "#moment");
+      await click(p, "#moment-e");
+      await must(p, "/Moment: Evening/.test(document.querySelector('#moment').textContent)", "Evening was not picked");
+      await click(p, '[data-tab="all"]');
+      await must(p, "document.querySelector('.bands-legend')?.textContent === 'Each day, top to bottom: afternoon, evening, night'", "the Everyone legend follows the moment picked for filling");
+      await click(p, '[data-tab="me"]');
+      await must(p, "document.querySelector('.bands-legend')?.textContent === 'You are filling only: Evening (band 2)'", "back on Fill, the legend does not say the moment picked");
+      // Night picked, then someone removes the night from the poll (another device): the page goes back
+      // to the whole day, nothing is dimmed, and a tap paints every moment left
+      await click(p, "#moment");
+      await click(p, "#moment-n");
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "ae" });
+      await must(p, "document.querySelectorAll('.day[data-date=\"2027-01-12\"] .band-part').length === 2", "the page did not load the poll's new moments");
+      await must(p, "/Moment: Whole day/.test(document.querySelector('#moment').textContent) && !document.querySelector('.band-part.dim')", "a moment the poll no longer has is still picked");
+      await click(p, '.brush[data-status="1"]');
+      await press(p, day("2027-01-12"), 60);
+      await serverHas(base, id, "Bo", { "2027-01-12:a": 1, "2027-01-12:e": 1 }, "after the edit, a tap did not paint every moment left");
+      // a poll with a single moment: no Moment button and no band legend, the header names it, a tap paints it
+      await click(p, "#moment");
+      await click(p, "#moment-a");
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "e" });
+      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"We're voting for: the evening\"", "a 1-moment poll does not say which moment is asked");
+      await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.band-part.dim')", "a 1-moment poll shows moment controls, or keeps a moment picked");
+      await press(p, day("2027-01-13"), 60);
+      await serverHas(base, id, "Bo", { "2027-01-13:e": 1 }, "on a 1-moment poll, a tap did not paint the moment");
+      await p.evaluate("scrollTo(0, 0)");
     },
   },
 
