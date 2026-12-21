@@ -502,7 +502,7 @@ function windowLabel(s, w) {
 function pollPage(id) {
   const P = {
     id, data: null, s: null, slots: [], people: [], me: local.get(`me.${id}`), tab: "me", brush: YES,
-    part: null, undo: [], inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
+    part: null, draft: new Map(), draftFor: undefined, sending: false, sent: false, inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
     heard: 0, pressing: false,
     renaming: false, editing: false, version: 0, notFound: false, editErrors: {},
   };
@@ -518,18 +518,64 @@ function pollPage(id) {
     const parts = partsOf(P.s);
     if (P.part && (parts.length < 2 || !parts.includes(P.part))) P.part = null; // the poll's moments changed
     if (P.me !== null && !P.people.some((p) => p.id === P.me)) setMe(null);
+    else if (P.draftFor !== P.me) loadDraft();
+    else if (pruneDraft()) saveDraft();
     rememberPoll(P.id, P.s.title);
     document.title = `${P.s.title} · datefinder`;
   }
 
   function setMe(pid) {
     P.me = pid;
-    P.undo = [];
     P.anchor = null;
+    P.sent = false;
     local.set(`me.${P.id}`, pid);
+    loadDraft();
   }
 
   const mePerson = () => P.people.find((p) => p.id === P.me) || null;
+
+  /* ---- my draft: what I painted and have not sent yet (owner, 2026-12-21) ----
+     Painting only changes the draft. It is kept in this browser (per poll and person), so leaving
+     the page keeps it; "Validate" sends it, "Cancel" drops it. Everyone else's answers, the recap
+     and the other tabs show what was sent. */
+
+  const draftKey = () => `draft.${P.id}.${P.me}`;
+  /** What the server has for me on slot `k`. */
+  const sentStatus = (k) => mePerson()?.answers.get(k) || BLANK;
+  /** What I see on slot `k` while filling: my draft over what was sent. */
+  const myStatus = (k) => (P.draft.has(k) ? P.draft.get(k) : sentStatus(k));
+  /** The number of days my draft changes. */
+  const draftDays = () => new Set([...P.draft.keys()].map((k) => k.split(":")[0])).size;
+
+  function setDraft(k, status) {
+    if (shown(status) === shown(sentStatus(k))) P.draft.delete(k); // back to what was sent (an old No is blank)
+    else P.draft.set(k, status);
+  }
+
+  /** Drops draft entries the poll no longer has, or that the server already holds. True if any. */
+  function pruneDraft() {
+    const valid = new Set(P.slots);
+    let changed = false;
+    for (const [k, v] of P.draft) {
+      if (!valid.has(k) || shown(v) === shown(sentStatus(k))) {
+        P.draft.delete(k);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function saveDraft() {
+    if (P.me !== null) local.set(draftKey(), P.draft.size ? [...P.draft] : null);
+  }
+
+  function loadDraft() {
+    P.draftFor = P.me;
+    const saved = P.me === null ? null : local.get(draftKey(), null);
+    P.draft = new Map((Array.isArray(saved) ? saved : [])
+      .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
+    if (pruneDraft()) saveDraft();
+  }
 
   // The page is rebuilt on a reload: never while a finger or the mouse is down (the tap would lose
   // its button), during a stroke or while a save is on its way.
@@ -592,52 +638,57 @@ function pollPage(id) {
     }
   }
 
-  /** Paints `slots` with `status` for me, locally at once, then on the server (chunks of 600). */
-  function paintSlots(slots, status, { record = true, body } = {}) {
-    const me = mePerson();
-    if (!me || !slots.length) return;
-    const before = new Map();
-    for (const k of slots) {
-      const old = me.answers.get(k) || BLANK;
-      if (old === status) continue;
-      before.set(k, old);
-      if (status === BLANK) me.answers.delete(k);
-      else me.answers.set(k, status);
-    }
-    if (!before.size) return;
-    if (record) P.undo.push(before);
-    if (P.undo.length > 50) P.undo.shift();
+  /** Paints `slots` with `status` in my draft. */
+  function paintSlots(slots, status) {
+    if (!mePerson() || !slots.length) return;
+    for (const k of slots) setDraft(k, status);
+    P.sent = false;
+    saveDraft();
     render();
-    if (body) {
-      send(() => api.paint(P.id, me.id, { status, ...body })).catch(() => {});
-      return;
-    }
-    const list = [...before.keys()];
-    for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
-      const chunk = list.slice(i, i + LIMITS.strokeSlots);
-      send(() => api.paint(P.id, me.id, { status, slots: chunk })).catch(() => {});
-    }
   }
 
-  function undo() {
-    const before = P.undo.pop();
-    if (!before) return;
+  /** Sends my draft, then drops it. On a failure what was not saved stays in the draft. */
+  async function validate() {
+    const me = mePerson();
+    if (!me || !P.draft.size || P.sending) return;
+    P.sending = true;
+    P.inflight++; // no reload between the requests
+    render();
     const byStatus = new Map();
-    for (const [k, v] of before) {
+    for (const [k, v] of P.draft) {
       if (!byStatus.has(v)) byStatus.set(v, []);
       byStatus.get(v).push(k);
     }
-    for (const [status, slots] of byStatus) paintSlots(slots, status, { record: false });
+    try {
+      for (const [status, list] of byStatus) {
+        for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
+          const chunk = list.slice(i, i + LIMITS.strokeSlots);
+          await send(() => api.paint(P.id, me.id, { status, slots: chunk }));
+          for (const k of chunk) {
+            if (status === BLANK) me.answers.delete(k);
+            else me.answers.set(k, status);
+            P.draft.delete(k);
+          }
+          saveDraft();
+        }
+      }
+      P.sent = true;
+      toast(t("sentToast"));
+    } catch { /* the toast says why; the rest stays in the draft */ }
+    P.sending = false;
+    P.inflight--;
+    // a change heard while sending is ours unless it is newer than what the server answered us
+    if (P.heard > P.version) P.pending = true;
+    P.heard = 0;
     render();
+    settle();
   }
 
-  function quickFill(fill, onlyBlank = false) {
-    const me = mePerson();
-    if (P.part) fill = { ...fill, parts: P.part };
-    let slots = expandFill(P.s, { fill }) || [];
-    if (onlyBlank) slots = slots.filter((k) => shown(me.answers.get(k)) === BLANK); // an old No is blank too
-    paintSlots(slots, P.brush, { body: { fill, onlyBlank } });
-    closeSheet();
+  function discard() {
+    P.draft.clear();
+    P.sent = false;
+    saveDraft();
+    render();
   }
 
   /* ---- gestures on the calendar (BRIEF D11) ---- */
@@ -652,29 +703,25 @@ function pollPage(id) {
   }
 
   function bandClass(date, p) {
-    const me = mePerson();
-    return `band-part s${shown(me.answers.get(slotKey(date, p)))} ${P.part && P.part !== p ? "dim" : ""}`;
+    return `band-part s${shown(myStatus(slotKey(date, p)))} ${P.part && P.part !== p ? "dim" : ""}`;
   }
 
   function paintCellLocal(g, cell) {
-    const me = mePerson();
     for (const k of slotsForCell(cell)) {
       if (g.slots.has(k)) continue;
       g.slots.add(k);
-      if (!g.before.has(k)) g.before.set(k, me.answers.get(k) || BLANK);
-      if (P.brush === BLANK) me.answers.delete(k);
-      else me.answers.set(k, P.brush);
+      if (!g.before.has(k)) g.before.set(k, P.draft.has(k) ? P.draft.get(k) : undefined);
+      setDraft(k, P.brush);
     }
     paintCellView(cell);
     g.last = cell;
   }
 
   function paintCellView(cell) {
-    const me = mePerson();
     const d = cell.dataset.date;
     const parts = partsOf(P.s);
     if (!parts.length) {
-      cell.querySelector(".disc").className = `disc s${shown(me.answers.get(d))}`;
+      cell.querySelector(".disc").className = `disc s${shown(myStatus(d))}`;
     } else {
       cell.querySelectorAll(".band-part").forEach((b) => (b.className = bandClass(d, b.dataset.part)));
     }
@@ -683,30 +730,18 @@ function pollPage(id) {
   function commitGesture(g) {
     P.gesture = null;
     if (!g.slots.size) return settle();
-    const me = mePerson();
-    const changed = new Map([...g.before].filter(([k, v]) => v !== (me.answers.get(k) || BLANK)));
-    if (changed.size) {
-      P.undo.push(changed);
-      const list = [...changed.keys()];
-      for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
-        const chunk = list.slice(i, i + LIMITS.strokeSlots);
-        send(() => api.paint(P.id, me.id, { status: P.brush, slots: chunk })).catch(() => {});
-      }
-    }
+    P.sent = false;
+    saveDraft();
     if (g.last) P.anchor = { date: g.last.dataset.date };
-    if (!local.get("hint.period") && changed.size) {
-      local.set("hint.period", true);
-      toast(t("hintPeriod"), 4500);
-    }
     render();
+    settle();
   }
 
   function periodPaint(fromDate, toDate) {
     const fill = { from: fromDate, to: toDate };
     if (P.part) fill.parts = P.part;
-    const slots = expandFill(P.s, { fill }) || [];
-    paintSlots(slots, P.brush, { body: { fill } });
     P.anchor = { date: toDate };
+    paintSlots(expandFill(P.s, { fill }) || [], P.brush);
   }
 
   function attachGestures(grid) {
@@ -729,8 +764,7 @@ function pollPage(id) {
         if (g.moved || !P.anchor || P.anchor.date === cell.dataset.date) return;
         if (g.slots.size) {
           // a mouse press painted the cell already: undo that before painting the period
-          const me = mePerson();
-          for (const [k, v] of g.before) v ? me.answers.set(k, v) : me.answers.delete(k);
+          for (const [k, v] of g.before) v === undefined ? P.draft.delete(k) : P.draft.set(k, v);
           g.slots.clear();
           g.before.clear();
         }
@@ -794,14 +828,7 @@ function pollPage(id) {
     const { kind, data } = P.sheet;
     let title = "";
     let body = [];
-    if (kind === "fill") {
-      title = `${t("fillAll")} ${t("fillApply", { status: P.brush === BLANK ? t("status0") : t(STATUS_NAMES[P.brush]) })}`;
-      body = h("div", { class: "sheet-actions" },
-        P.part ? h("p", { class: "muted", text: t("fillOnly", { part: t(`part_${P.part}`) }) }) : null,
-        h("button", { type: "button", class: "btn", id: "fill-weekends", text: t("fillWeekends"), onclick: () => quickFill({ weekdays: "0000011" }) }),
-        h("button", { type: "button", class: "btn", id: "fill-weekdays", text: t("fillWeekdays"), onclick: () => quickFill({ weekdays: "1111100" }) }),
-        h("button", { type: "button", class: "btn", id: "fill-blanks", text: t("fillBlanks"), onclick: () => quickFill({}, true) }));
-    } else if (kind === "day") {
+    if (kind === "day") {
       title = data.part ? `${shortDate(data.date)} · ${t(`part_${data.part}`)}` : shortDate(data.date);
       const keys = data.part ? [slotKey(data.date, data.part)] : partsOf(P.s).length ? partsOf(P.s).map((p) => slotKey(data.date, p)) : [data.date];
       body = keys.map((k) => {
@@ -923,9 +950,10 @@ function pollPage(id) {
   }
 
   function tabs() {
-    const tab = (k, label) => h("button", { type: "button", role: "tab", class: `tab ${P.tab === k ? "on" : ""}`, "aria-selected": P.tab === k ? "true" : "false", dataset: { tab: k }, text: label, onclick: () => { P.tab = k; render(); } });
+    const tab = (k, label, dot = false) => h("button", { type: "button", role: "tab", class: `tab ${P.tab === k ? "on" : ""}`, "aria-selected": P.tab === k ? "true" : "false", dataset: { tab: k }, onclick: () => { P.tab = k; render(); } },
+      label, dot ? h("span", { class: "draft-dot", title: t("draftDot"), "aria-label": t("draftDot") }) : null);
     return h("nav", { class: "band band-tabs", role: "tablist" },
-      tab("me", t("tabMe")), tab("all", `${t("tabAll")} · ${P.people.length}`), tab("table", t("tabTable")));
+      tab("me", t("tabMe"), P.draft.size > 0), tab("all", `${t("tabAll")} · ${P.people.length}`), tab("table", t("tabTable")));
   }
 
   function picker() {
@@ -1042,7 +1070,7 @@ function pollPage(id) {
         const cell = h("div", { class: `day ${on ? "on" : "off"} ${date === td ? "today" : ""} ${weekday(n0 + i) >= 5 ? "we" : ""}`, dataset: { date } }, disc);
         if (on) {
           if (mode === "me" && me) {
-            if (!parts.length) disc.className = `disc s${shown(me.answers.get(date))}`;
+            if (!parts.length) disc.className = `disc s${shown(myStatus(date))}`;
             else {
               disc.classList.add("parts");
               disc.append(...parts.map((p) => h("span", { class: bandClass(date, p), dataset: { part: p } })));
@@ -1123,9 +1151,24 @@ function pollPage(id) {
       h("div", { class: "scroller" }, h("table", { class: `grid-table ${parts.length ? "with-parts" : ""}` }, h("thead", {}, head), h("tbody", {}, rows))));
   }
 
+  /** The line above the bar: what to do first, what is not sent yet, or that it was sent. */
+  function fillHint() {
+    const parts = partsOf(P.s);
+    const box = (kind, text, small) => h("div", { class: `fill-hint ${kind}`, role: "status" }, h("strong", { text }), small ? h("small", { text: small }) : null);
+    if (P.draft.size) {
+      const n = draftDays();
+      return box("draft", t(n === 1 ? "draftOne" : "draftMany", { n }), t("draftHelp"));
+    }
+    if (!hasAnswered(mePerson())) return box("first", t(parts.length > 1 ? "firstHintMoments" : "firstHint"), t("periodTip"));
+    if (P.sent) return box("ok", t("sentTitle"), t("sentHelp"));
+    return null;
+  }
+
   function brushBar() {
     const parts = partsOf(P.s);
+    const n = draftDays();
     return h("div", { class: "brushbar", role: "toolbar" },
+      fillHint(),
       parts.length > 1 ? h("button", {
         type: "button", class: `moment ${P.part ? "on" : ""}`, id: "moment", "aria-haspopup": "dialog",
         onclick: () => openSheet("moment"),
@@ -1142,8 +1185,8 @@ function pollPage(id) {
             onclick: () => { P.brush = st; render(); },
           }, h("span", { text: brushName(st) })))),
       h("div", { class: "tools" },
-        h("button", { type: "button", class: "tool", id: "fill", text: t("fillAll"), onclick: () => openSheet("fill") }),
-        h("button", { type: "button", class: "tool", id: "undo", disabled: !P.undo.length, text: `↶ ${t("undo")}`, onclick: undo })));
+        h("button", { type: "button", class: "tool", id: "discard", disabled: !P.draft.size || P.sending, text: t("discard"), onclick: discard }),
+        h("button", { type: "button", class: "tool go", id: "validate", disabled: !P.draft.size || P.sending, text: n ? t("validateN", { n }) : t("validate"), onclick: validate })));
   }
 
   function editForm() {
@@ -1212,7 +1255,7 @@ function pollPage(id) {
         header(),
         recap(),
         tabs(),
-        h("main", { class: `page poll tab-${P.tab} ${partsOf(P.s).length > 1 ? "with-moment" : ""}` }, fresh ? h("p", { class: "fresh", text: t("deleteWarn") }) : null, content),
+        h("main", { class: `page poll tab-${P.tab} ${partsOf(P.s).length > 1 ? "with-moment" : ""} ${P.tab === "me" && mePerson() && (P.draft.size || P.sent || !hasAnswered(mePerson())) ? "with-hint" : ""}` }, fresh ? h("p", { class: "fresh", text: t("deleteWarn") }) : null, content),
         P.tab === "me" && mePerson() ? brushBar() : null,
         sheetView());
     }

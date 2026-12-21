@@ -79,7 +79,6 @@ async function open(p, base, path, { me, lang, today = TODAY } = {}) {
   await p.goto(`${base}/`);
   await p.evaluate(`(() => {
     localStorage.setItem("df.today", ${JSON.stringify(JSON.stringify(today))});
-    localStorage.setItem("df.hint.period", "true");
     ${lang ? `localStorage.setItem("df.lang", ${JSON.stringify(JSON.stringify(lang))});` : ""}
     ${me ? `localStorage.setItem("df.me.${me.id}", ${JSON.stringify(JSON.stringify(me.pid))});` : ""}
     return true;
@@ -175,7 +174,16 @@ async function drag(p, from, to) {
 }
 
 const day = (d) => `.day.on[data-date="${d}"] .disc`;
-const settled = "!document.querySelector('#undo') || true";
+
+/** "Validate": sends my draft, then waits until the page says it is sent. */
+async function sendDraft(p) {
+  await must(p, "document.querySelector('#validate') && !document.querySelector('#validate').disabled", "there is nothing to send (Validate is disabled)");
+  await click(p, "#validate");
+  await must(p, "document.querySelector('#validate').disabled && !document.querySelector('.fill-hint.draft')", "the draft was not sent");
+}
+
+/** The draft line above the bar, or null. */
+const draftLine = "document.querySelector('.fill-hint.draft strong')?.textContent || null";
 
 /** Waits until the server holds `expected` (Map slot -> status subset) for `name`. */
 async function serverHas(base, id, name, expected, what) {
@@ -459,6 +467,10 @@ export const CASES = [
       await must(p, "/anything left blank counts as “can't”/.test(document.querySelector('.blank-hint')?.textContent || '')", "the page does not say that a blank is impossible");
       // a whole-day poll has no moment button, no band legend and no "voting for" line
       await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.asks')", "a whole-day poll shows moment controls");
+      // the bar: Cancel and Validate, both off while nothing changed; no quick fill, no step undo
+      await must(p, "[...document.querySelectorAll('.tools .tool')].map((b) => b.id + (b.disabled ? ':off' : ':on')).join() === 'discard:off,validate:off' && document.querySelector('#validate').textContent === 'Send' && !document.querySelector('#fill') && !document.querySelector('#undo')", "the bar is not Cancel + Validate, both off");
+      // Ana answered already: no first-visit line, no draft
+      await must(p, "!document.querySelector('.fill-hint') && !document.querySelector('.draft-dot')", "a person who answered gets the first-visit line");
     },
   },
   {
@@ -468,10 +480,18 @@ export const CASES = [
       // keep a handle on the page's live channel, to replay an announcement in a chosen order
       await p.send("Page.addScriptToEvaluateOnNewDocument", { source: "(() => { const ES = window.EventSource; window.__es = []; window.EventSource = class extends ES { constructor(...a) { super(...a); window.__es.push(this); } }; })();" });
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
-      // a tap paints one day with the brush
+      // Farid has filled nothing: the line above the bar says what to do (a whole-day poll: no moment)
+      await must(p, "document.querySelector('.fill-hint.first strong')?.textContent === 'Tap the dates you can make.' && document.querySelector('.fill-hint.first small')?.textContent === 'Long-press a 2nd date: the whole period at once.'", "no first-visit line for someone who filled nothing");
+      // a tap paints one day with the brush, in the draft only: nothing is sent before Validate
       await click(p, '.brush[data-status="2"]');
       await press(p, day("2027-01-13"), 60);
-      await serverHas(base, id, "Farid", { "2027-01-13": 2 }, "a tap did not save Maybe");
+      await must(p, "document.querySelector('.day[data-date=\"2027-01-13\"] .disc').classList.contains('s2')", "the tap is not shown");
+      await must(p, `${draftLine} === '1 date not sent yet' && document.querySelector('#validate').textContent === 'Send (1)' && !document.querySelector('#discard').disabled && !!document.querySelector('[data-tab="me"] .draft-dot')`, "the draft is not announced (line, count on Validate, dot on the tab)");
+      await sleep(500);
+      assert(((await answersOf(base, id, "Farid")).get("2027-01-13") || 0) === 0, "a tap was sent before Validate");
+      await sendDraft(p);
+      await serverHas(base, id, "Farid", { "2027-01-13": 2 }, "Validate did not save Maybe");
+      await must(p, "document.querySelector('.fill-hint.ok strong')?.textContent === 'Your answers are sent.' && document.querySelector('#discard').disabled && !document.querySelector('.draft-dot')", "the page does not say the answers are sent");
       // the announcement of our own save can also come AFTER its answer (slow network): the page,
       // already at that version, must not rebuild itself; a newer version is loaded
       await sleep(600);
@@ -492,15 +512,19 @@ export const CASES = [
       const off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}), 300));
       await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
       await drag(p, day("2027-01-18"), day("2027-01-21"));
+      await must(p, `${draftLine} === '4 dates not sent yet'`, "the drag did not paint 4 days in the draft");
       const rendered = () => p.evaluate("Number(document.documentElement.dataset.renders)");
+      await click(p, "#validate"); // renders once at once (sending), once when sent
       const renders = await rendered();
       assert(renders > 0, "the page does not count its renders (data-renders)");
       await serverHas(base, id, "Farid", { "2027-01-18": 1, "2027-01-19": 1, "2027-01-20": 1, "2027-01-21": 1 }, "a drag did not paint the week");
+      await must(p, "document.querySelector('#validate').disabled && !!document.querySelector('.fill-hint.ok')", "the drag was not sent");
       await sleep(1000);
-      assert(renders === await rendered(), "the page was rebuilt after its own save");
+      assert(renders + 1 === await rendered(), "the page was rebuilt after its own save");
       // ... but a change by someone else heard during our save is loaded once the save is answered
       const everyone = (n) => `document.querySelector('[data-tab="all"]').textContent.includes('· ${n}')`;
       await press(p, day("2027-01-25"), 60);
+      await click(p, "#validate");
       await call(base, "POST", `/api/polls/${id}/people`, { name: "Zed" });
       await must(p, everyone(7), "a person added during our save never showed up", 5000);
       await p.send("Fetch.disable");
@@ -517,72 +541,102 @@ export const CASES = [
       await click(p, '.brush[data-status="3"]');
       await press(p, day("2027-02-01"), 60);
       await press(p, day("2027-02-10"), 700);
+      await must(p, "document.querySelector('.day[data-date=\"2027-02-05\"] .disc').classList.contains('s3')", "the period is not shown");
+      await must(p, `${draftLine} === '10 dates not sent yet'`, "the period is not in the draft");
+      await sendDraft(p);
       const exp = {};
       for (let d = 1; d <= 10; d++) exp[`2027-02-${String(d).padStart(2, "0")}`] = 3;
       await serverHas(base, id, "Farid", exp, "the long-press did not paint the period");
-      await must(p, "document.querySelector('.day[data-date=\"2027-02-05\"] .disc').classList.contains('s3')", "the period is not shown");
       // the eraser takes one day back to blank (impossible)
       await click(p, '.brush[data-status="0"]');
       await press(p, day("2027-02-05"), 60);
+      await sendDraft(p);
       await serverHas(base, id, "Farid", { "2027-02-05": 0, "2027-02-04": 3 }, "the eraser did not clear the day");
       await must(p, "document.querySelector('.day[data-date=\"2027-02-05\"] .disc').classList.contains('s0')", "the erased day is not shown blank");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
   {
-    id: "P5-fill-sheet", path: "/", mask: [".expiry", "#toast"],
+    id: "P5-draft", path: "/", mask: [".expiry", "#toast"],
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
+      const yesOn9 = "Number(document.querySelector('.mode-all .day[data-date=\"2027-01-09\"] .yes-count')?.textContent || 0)";
+      await click(p, '[data-tab="all"]');
+      const yes0 = await p.evaluate(yesOn9);
+      const recap0 = await p.evaluate("document.querySelector('.band-recap').textContent");
+      await click(p, '[data-tab="me"]');
+      // two days in the draft: the others, the recap and Everyone do not see them yet
+      await press(p, day("2027-01-09"), 60);
+      await press(p, day("2027-01-11"), 60);
+      await must(p, `${draftLine} === '2 dates not sent yet' && document.querySelector('.fill-hint.draft small')?.textContent === 'The others only see your changes once you send them.'`, "the draft line is wrong");
+      assert(recap0 === await p.evaluate("document.querySelector('.band-recap').textContent"), "the recap counts a draft");
+      await click(p, '[data-tab="all"]');
+      assert(yes0 === await p.evaluate(yesOn9), "Everyone counts a draft");
+      await click(p, '[data-tab="me"]');
+      // someone else saves meanwhile: shown at once, and the draft stays
+      await call(base, "POST", `/api/polls/${id}/people`, { name: "Zed" });
+      await must(p, tabCount(7), "a change by someone else was not shown during my draft");
+      await must(p, `${draftLine} === '2 dates not sent yet' && document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s1')`, "a live update dropped my draft");
+      // leaving the page keeps the draft in this browser (owner, 2026-12-21)
+      await p.goto(`${base}/`);
+      await p.goto(`${base}/p/${id}`);
+      await must(p, ready, "the poll did not open again");
+      await must(p, `${draftLine} === '2 dates not sent yet' && document.querySelector('.day[data-date=\"2027-01-09\"] .disc').classList.contains('s1')`, "the draft was lost when leaving the page");
+      assert(((await answersOf(base, id, "Farid")).get("2027-01-09") || 0) === 0, "leaving the page sent the draft");
+      // Cancel drops the whole draft: back to what was sent, nothing to send
+      await click(p, "#discard");
+      await must(p, "!document.querySelector('.fill-hint.draft') && document.querySelector('#validate').disabled && document.querySelector('#discard').disabled && document.querySelector('.day[data-date=\"2027-01-09\"] .disc').classList.contains('s0')", "Cancel did not drop the draft");
+      assert(await p.evaluate(`localStorage.getItem("df.draft.${id}.${pids.Farid}") === null`), "Cancel left the draft in the browser");
+      await must(p, "!!document.querySelector('.fill-hint.first')", "after Cancel, the first-visit line is not back");
+      // another person on this device has their own draft
+      await press(p, day("2027-01-09"), 60);
+      await click(p, await byText(p, ".mebar button", "change", "t-change"));
+      await click(p, await byText(p, ".chips.names .chip", "Ana", "t-ana"));
+      await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && !document.querySelector('.fill-hint.draft')", "Farid's draft shows for Ana");
+      await click(p, await byText(p, ".mebar button", "change", "t-change2"));
+      await click(p, await byText(p, ".chips.names .chip", "Farid", "t-farid"));
+      await must(p, `${draftLine} === '1 date not sent yet'`, "Farid's draft did not come back");
+      // Validate: now everyone sees it
+      await sendDraft(p);
+      await serverHas(base, id, "Farid", { "2027-01-09": 1, "2027-01-11": 0 }, "Validate did not send the draft");
+      await click(p, '[data-tab="all"]');
+      await must(p, `${yesOn9} === ${yes0 + 1}`, "Everyone does not count the sent day");
+      await click(p, '[data-tab="me"]');
+      // the shot: a draft of 3 days, as the owner's mock-up
+      await press(p, day("2027-01-15"), 60);
+      await press(p, day("2027-01-16"), 60);
       await click(p, '.brush[data-status="3"]');
-      // Fill weekdays: Monday to Friday only, then undo
-      await click(p, "#fill");
-      await click(p, "#fill-weekdays");
-      await serverHas(base, id, "Farid", { "2027-01-04": 3, "2027-01-08": 3, "2027-01-09": 0, "2027-01-10": 0, "2027-03-26": 3, "2027-03-27": 0 }, "Fill weekdays did not fill Monday to Friday only");
-      await click(p, "#undo");
-      await serverHas(base, id, "Farid", { "2027-01-04": 0, "2027-03-26": 0 }, "undo did not take the weekday fill back");
-      // the x closes the sheet without filling anything
-      await click(p, "#fill");
-      await must(p, "!!document.querySelector('.sheet')", "the fill sheet did not open");
-      await click(p, ".sheet .x");
-      await must(p, "!document.querySelector('.sheet')", "the x did not close the sheet");
-      await serverHas(base, id, "Farid", { "2027-01-04": 0, "2027-01-09": 0 }, "closing the sheet filled something");
+      await press(p, day("2027-01-22"), 60);
+      await must(p, `${draftLine} === '3 dates not sent yet' && document.querySelector('#validate').textContent === 'Send (3)'`, "the draft for the shot is wrong");
       await p.evaluate("scrollTo(0, 0)");
-      await click(p, "#fill");
-      await must(p, "/If needed/.test(document.querySelector('.sheet h3')?.textContent || '')", "the fill sheet does not name the brush");
-      // with the eraser, the sheet says it fills with a blank (impossible), not "Not answered yet"
-      await click(p, ".sheet .x");
-      await click(p, '.brush[data-status="0"]');
-      await click(p, "#fill");
-      await must(p, "document.querySelector('.sheet h3')?.textContent === \"Fill with “Blank (can't)”\"", "the fill sheet does not name the eraser as a blank");
-      await click(p, ".sheet .x");
-      await click(p, '.brush[data-status="3"]');
-      await p.evaluate("scrollTo(0, 0)");
-      await click(p, "#fill");
-      await must(p, "/If needed/.test(document.querySelector('.sheet h3')?.textContent || '')", "the fill sheet does not name the brush");
     },
   },
   {
-    id: "P6-quick-fill-undo", path: "/", mask: [".expiry", "#toast"],
+    id: "P6-old-no-draft", path: "/", mask: [".expiry", "#toast"],
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
-      // an answer saved as "No" by a page from before 2026-12-21: drawn as blank, filled as blank
+      // an answer saved as "No" by a page from before 2026-12-21: drawn as blank
       await call(base, "POST", `/api/polls/${id}/people/${pids.Farid}/paint`, { status: 4, slots: ["2027-01-12"] });
-      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
+      await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid }, lang: "fr" });
       await must(p, "document.querySelector('.day[data-date=\"2027-01-12\"] .disc').classList.contains('s0')", "an old No is not drawn as a blank");
-      await click(p, '.brush[data-status="1"]');
-      await click(p, "#fill");
-      await click(p, "#fill-weekends");
-      await serverHas(base, id, "Farid", { "2027-01-09": 1, "2027-01-10": 1, "2027-03-28": 1, "2027-01-11": 0 }, "all weekends were not filled");
+      // Farid has answered (the old No): no first-visit line
+      await must(p, "!document.querySelector('.fill-hint')", "someone with an old No gets the first-visit line");
+      // erasing it changes nothing that shows: nothing to send
+      await click(p, '.brush[data-status="0"]');
+      await press(p, day("2027-01-12"), 60);
+      await must(p, "!document.querySelector('.fill-hint.draft') && document.querySelector('#validate').disabled", "erasing an old No counts as a change");
+      // painting over it does; painting a day back as it was sent takes it out of the draft
       await click(p, '.brush[data-status="2"]');
-      await click(p, "#fill");
-      await click(p, "#fill-blanks");
-      await serverHas(base, id, "Farid", { "2027-01-11": 2, "2027-01-12": 2, "2027-01-09": 1 }, "blank days (and the old No) were not filled, or filled days were overwritten");
-      // ... and the screen shows the same at once (the filled weekend stays Available)
-      await must(p, "document.querySelector('.day[data-date=\"2027-01-09\"] .disc').classList.contains('s1') && document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s2')", "the screen repainted filled days with the blank fill");
-      await click(p, "#undo");
-      await serverHas(base, id, "Farid", { "2027-01-11": 0, "2027-01-12": 4, "2027-01-09": 1 }, "undo did not take the blank fill back");
-      await must(p, "document.querySelector('.day[data-date=\"2027-01-11\"] .disc').classList.contains('s0') && document.querySelector('.day[data-date=\"2027-01-12\"] .disc').classList.contains('s0')", "undo is not shown");
+      await press(p, day("2027-01-12"), 60);
+      await press(p, day("2027-01-13"), 60);
+      await must(p, `${draftLine} === '2 dates pas encore envoyées' && document.querySelector('#validate').textContent === 'Valider (2)' && document.querySelector('#discard').textContent === 'Annuler'`, "the French draft line or buttons are wrong");
+      await click(p, '.brush[data-status="0"]');
+      await press(p, day("2027-01-13"), 60);
+      await must(p, `${draftLine} === '1 date pas encore envoyée'`, "a day painted back as sent stays in the draft");
+      await sendDraft(p);
+      await serverHas(base, id, "Farid", { "2027-01-12": 2, "2027-01-13": 0 }, "Validate did not replace the old No");
+      await must(p, "document.querySelector('.fill-hint.ok strong')?.textContent === 'Vos dispos sont envoyées.' && document.querySelector('.fill-hint.ok small')?.textContent === 'Vous pouvez les changer quand vous voulez, puis valider à nouveau.'", "the French sent line is wrong");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -643,6 +697,7 @@ export const CASES = [
         assert(await p.evaluate(tabCount(6)), "the page heard a change without its live channel");
         // ... until our own save is answered with a version 2 ahead: the page loads the poll at once
         await press(p, day("2027-01-13"), 60);
+        await sendDraft(p);
         await serverHas(base, id, "Farid", { "2027-01-13": 1 }, "the tap was not saved");
         await must(p, tabCount(7), "a change seen in our save's answer was not loaded", 3000);
         // with nothing at all to tell it, the page asks again every 30 s
@@ -744,6 +799,7 @@ export const CASES = [
       await must(p, "document.querySelector('.mebar strong')?.textContent === 'Chloé' && !!document.querySelector('.brushbar')", "Fill as did not make this device Chloé");
       await click(p, `.brush[data-status="${status}"]`);
       await press(p, day(target), 60);
+      await sendDraft(p);
       await serverHas(base, id, "Chloé", { [target]: status }, "the tap did not paint Chloé's answers");
       await p.evaluate("scrollTo(0, 0)");
     },
@@ -834,12 +890,15 @@ export const CASES = [
       await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 1, fill: { parts: "e" } });
       const { id: b } = await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
       await open(p, base, `/p/${id}`, { me: { id, pid: b } });
+      // Bo has filled nothing: the line above the bar says to pick a moment first
+      await must(p, "document.querySelector('.fill-hint.first strong')?.textContent === 'Pick a moment, then tap the dates you can make.'", "no first-visit line on a moment poll");
       // the header says which moments are asked; the legend says which band is which
       await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"We're voting for: the afternoon, the evening and the night\"", "the header does not say which moments are asked");
       await must(p, "document.querySelector('.bands-legend')?.textContent === 'Each day, top to bottom: afternoon, evening, night'", "the band legend is missing or wrong");
       // a tap paints the whole day (all its moments)
       await must(p, "/Moment: Whole day/.test(document.querySelector('#moment')?.textContent || '')", "the moment button does not say the whole day");
       await press(p, day("2027-01-12"), 60);
+      await sendDraft(p);
       await serverHas(base, id, "Bo", { "2027-01-12:a": 1, "2027-01-12:e": 1, "2027-01-12:n": 1 }, "a tap did not paint every part");
       // the Moment button offers the whole day and only the poll's moments
       await click(p, "#moment");
@@ -856,22 +915,19 @@ export const CASES = [
       // a tap anywhere on the day (here its top, the afternoon band) paints only the night
       await click(p, '.brush[data-status="3"]');
       await press(p, day("2027-01-14"), 60, 0.15);
+      await sendDraft(p);
       await serverHas(base, id, "Bo", { "2027-01-14:n": 3, "2027-01-14:a": 0, "2027-01-14:e": 0 }, "with Night picked, a tap did not paint only the night");
       // a period (tap a start, long-press an end): only the nights
       await press(p, day("2027-01-19"), 60);
       await press(p, day("2027-01-21"), 700);
+      await sendDraft(p);
       await serverHas(base, id, "Bo", { "2027-01-19:n": 3, "2027-01-20:n": 3, "2027-01-21:n": 3, "2027-01-20:a": 0, "2027-01-20:e": 0, "2027-01-21:a": 0 }, "the long-press with Night picked did not paint only the nights");
-      // a quick fill too: every weekend night, nothing else
-      await click(p, '.brush[data-status="2"]');
-      await click(p, "#fill");
-      await must(p, "/Only: Night/.test(document.querySelector('.sheet').textContent)", "the fill sheet does not say it fills only the night");
-      await click(p, "#fill-weekends");
-      await serverHas(base, id, "Bo", { "2027-01-16:n": 2, "2027-01-17:n": 2, "2027-01-30:n": 2, "2027-01-16:a": 0, "2027-01-16:e": 0, "2027-01-15:n": 0 }, "the weekend fill with Night picked did not fill only the weekend nights");
       // back to the whole day: a tap paints every moment again
       await click(p, "#moment");
       await click(p, "#moment-all");
       await click(p, '.brush[data-status="1"]');
       await press(p, day("2027-01-26"), 60);
+      await sendDraft(p);
       await serverHas(base, id, "Bo", { "2027-01-26:a": 1, "2027-01-26:e": 1, "2027-01-26:n": 1 }, "back on the whole day, a tap did not paint every moment");
       // the screenshot shows Night picked
       await click(p, "#moment");
@@ -955,6 +1011,7 @@ export const CASES = [
       await must(p, "/Moment: Evening/.test(document.querySelector('#moment')?.textContent || '')", "an edit that keeps the evening dropped the moment picked");
       await click(p, '.brush[data-status="1"]');
       await press(p, day("2027-01-14"), 60);
+      await sendDraft(p);
       await serverHas(base, id, "Bo", { "2027-01-14:e": 1, "2027-01-14:a": 0 }, "after an edit that keeps the evening, a tap did not paint only the evening");
       await call(base, "PATCH", `/api/polls/${id}`, { parts: "aen" });
       await must(p, "document.querySelectorAll('.day[data-date=\"2027-01-14\"] .band-part').length === 3", "the night did not come back");
@@ -967,18 +1024,17 @@ export const CASES = [
       await must(p, "/Moment: Whole day/.test(document.querySelector('#moment').textContent) && !document.querySelector('.band-part.dim')", "a moment the poll no longer has is still picked");
       await click(p, '.brush[data-status="1"]');
       await press(p, day("2027-01-12"), 60);
+      await sendDraft(p);
       await serverHas(base, id, "Bo", { "2027-01-12:a": 1, "2027-01-12:e": 1 }, "after the edit, a tap did not paint every moment left");
       // a poll with a single moment, the one picked: no Moment button, no band legend, nothing picked any more
-      // (the fill sheet says no "Only:"), the header names it, a tap paints it
+      // (a tap paints the only moment), the header names it
       await click(p, "#moment");
       await click(p, "#moment-e");
       await call(base, "PATCH", `/api/polls/${id}`, { parts: "e" });
       await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"We're voting for: the evening\"", "a 1-moment poll does not say which moment is asked");
       await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.band-part.dim')", "a 1-moment poll shows moment controls, or keeps a moment picked");
-      await click(p, "#fill");
-      await must(p, "!!document.querySelector('.sheet') && !/Only:/.test(document.querySelector('.sheet').textContent)", "on a 1-moment poll the fill sheet still says it fills only the moment picked before");
-      await click(p, ".sheet .x");
       await press(p, day("2027-01-13"), 60);
+      await sendDraft(p);
       await serverHas(base, id, "Bo", { "2027-01-13:e": 1 }, "on a 1-moment poll, a tap did not paint the moment");
       // back to 2 moments: the moment picked before the 1-moment edit does not come back
       await call(base, "PATCH", `/api/polls/${id}`, { parts: "ae" });
