@@ -81,7 +81,7 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.15; }
 
 .page { padding: 18px max(16px, calc((100vw - 1240px) / 2)) 120px; }
 .page.poll.tab-me.with-moment { padding-bottom: 170px; }
-.page.poll.tab-me.with-hint { padding-bottom: 190px; }
+.page.poll.tab-me.with-hint { padding-bottom: 205px; }
 .page.poll.tab-me.with-moment.with-hint { padding-bottom: 260px; }
 .section-title { font-size: 20px; font-weight: 900; margin: 6px 0 10px; }
 .fineprint { font-size: 13px; color: var(--ink-soft); margin-top: 28px; max-width: 60ch; }

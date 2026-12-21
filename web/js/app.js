@@ -503,11 +503,15 @@ function pollPage(id) {
   const P = {
     id, data: null, s: null, slots: [], people: [], me: local.get(`me.${id}`), tab: "me", brush: YES,
     part: null, draft: new Map(), draftFor: undefined, flight: null, sending: false, sent: false, inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
-    heard: 0, pressing: false,
+    heard: 0, pressing: false, left: false,
     renaming: false, editing: false, version: 0, notFound: false, editErrors: {},
   };
   let stop = () => {};
-  cleanup = () => stop();
+  // once the page is left (another page is drawn), an answer that comes late draws nothing
+  cleanup = () => {
+    P.left = true;
+    stop();
+  };
 
   function apply(view) {
     P.data = view;
@@ -586,6 +590,7 @@ function pollPage(id) {
   const busy = () => P.gesture || P.inflight || P.pressing;
 
   async function load(first = false) {
+    if (P.left) return;
     if (!first && busy()) {
       P.pending = true;
       return;
@@ -605,7 +610,7 @@ function pollPage(id) {
       } else if (first) {
         P.notFound = true;
         render();
-      } else toast(t("offline"));
+      } else if (!P.left) toast(t("offline"));
     }
   }
 
@@ -1258,6 +1263,7 @@ function pollPage(id) {
   }
 
   function render() {
+    if (P.left) return;
     if (P.notFound) {
       put(root, 
         h("header", { class: "band band-hero small" }, brandBar(), h("h1", { class: "hero-title", text: t("notFound") })),
@@ -1291,7 +1297,7 @@ function pollPage(id) {
   }
 
   load(true).then(() => {
-    if (P.notFound) return;
+    if (P.notFound || P.left) return; // left before the poll came: no live channel to open
     stop = watch(P.id, (version) => {
       if (version !== null && version <= P.version) return;
       // our own save can be announced before its answer arrives: decide when the save is done
