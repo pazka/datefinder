@@ -125,21 +125,27 @@ test("windows: days, weekends (long ones on request) and runs of N days", () => 
   assert.deepEqual(windowsOf(days).map((w) => w.days[0]), ["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-08", "2027-03-09", "2027-03-10"]);
 });
 
-test("ranking: fewest No first, then score, then fewest blanks; a No never hides a window", () => {
+test("ranking: fewest impossible first, a blank is impossible, then score; impossible never hides a window", () => {
   const s = base({ start: "2027-03-01", end: "2027-03-04" });
   const people = [
-    person("Ana", { "2027-03-01": YES, "2027-03-02": YES, "2027-03-03": MAYBE, "2027-03-04": NO }),
-    person("Bo", { "2027-03-01": NO, "2027-03-02": IFNEEDED, "2027-03-03": YES, "2027-03-04": NO }),
-    person("Cy", { "2027-03-01": YES, "2027-03-03": YES, "2027-03-04": NO }),
+    person("Ana", { "2027-03-01": YES, "2027-03-02": YES, "2027-03-03": MAYBE }), // the 4th left blank
+    person("Bo", { "2027-03-01": NO, "2027-03-02": IFNEEDED, "2027-03-03": YES }), // an old "No" on the 1st
+    person("Cy", { "2027-03-01": YES, "2027-03-03": YES }), // the 2nd left blank
+    person("Dee", {}), // has not answered: not counted anywhere
   ];
   const r = rank(s, people);
-  assert.deepEqual(r.windows.map((w) => w.days[0]), ["2027-03-03", "2027-03-02", "2027-03-01", "2027-03-04"]);
-  const [first, second] = r.windows;
+  assert.deepEqual(r.windows.map((w) => w.days[0]), ["2027-03-03", "2027-03-01", "2027-03-02", "2027-03-04"]);
+  const [first, second, third, last] = r.windows;
   assert.equal(first.score, 2.6); // 0.6 + 1 + 1
-  assert.equal(second.blank, 1); // Cy did not fill the 2nd
   assert.deepEqual(first.who[YES], ["Bo", "Cy"]);
-  assert.equal(r.windows[3].no, 3);
-  assert.equal(rank(s, []).windows.length, 0);
+  assert.deepEqual([second.no, second.who[NO], second.score], [1, ["Bo"], 2]); // the old No counts as impossible
+  assert.deepEqual([third.no, third.who[NO], third.score], [1, ["Cy"], 1.3]); // Cy's blank 2nd is impossible
+  assert.deepEqual([last.no, last.who[NO]], [3, ["Ana", "Bo", "Cy"]]);
+  assert.deepEqual(r.waiting, ["Dee"]);
+  assert.ok(r.windows.every((w) => w.counts[BLANK] === 0 && !Object.values(w.who).flat().includes("Dee")));
+  assert.deepEqual(rank(s, []), { windows: [], total: 0, waiting: [] });
+  // nobody answered yet: no window, everyone waits
+  assert.deepEqual(rank(s, [person("Dee", {}), person("Eli", {})]), { windows: [], total: 0, waiting: ["Dee", "Eli"] });
 });
 
 test("ranking: a window counts as its worst day per person; parts of a day too", () => {
@@ -155,19 +161,25 @@ test("ranking: a window counts as its worst day per person; parts of a day too",
   assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": MAYBE, "2027-03-01:e": YES }), qa).status, MAYBE);
   const r = rank(q, [person("Ana", { "2027-03-01:d": NO, "2027-03-01:e": YES })]).windows[0];
   assert.deepEqual([r.no, r.counts[YES]], [1, 0]);
-  assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES }), qa).status, BLANK);
+  // a part left blank is impossible
+  assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES }), qa).status, NO);
   assert.equal(personInWindow(q, { days: ["2027-03-01"] }, person("a", { "2027-03-01:d": YES, "2027-03-01:e": IFNEEDED }), qa).status, IFNEEDED);
 });
 
-test("travel, whole day: a No the day before or after makes the person a No; Maybe lowers the score", () => {
+test("travel, whole day: impossible the day before or after makes the person impossible; Maybe lowers the score", () => {
   const s = { ...base({ start: "2027-03-01", end: "2027-03-05" }), kind: "days", length: 2, travel: "full" };
   const allowed = new Set(daysOf(s));
   const win = { days: ["2027-03-02", "2027-03-03"] };
   const core = { "2027-03-02": YES, "2027-03-03": YES };
   assert.deepEqual(personInWindow(s, win, person("a", { ...core, "2027-03-01": NO }), allowed), { status: NO, value: 0, travelNo: true });
-  assert.equal(personInWindow(s, win, person("a", { ...core, "2027-03-04": MAYBE }), allowed).value, 0.6);
-  // blanks around the window cost nothing; a person who travels "none" is not checked at all
-  assert.equal(personInWindow(s, win, person("a", core), allowed).value, 1);
+  assert.equal(personInWindow(s, win, person("a", { ...core, "2027-03-01": YES, "2027-03-04": MAYBE }), allowed).value, 0.6);
+  // a blank travel day is impossible too (BRIEF D3)
+  assert.deepEqual(personInWindow(s, win, person("a", { ...core, "2027-03-04": YES }), allowed), { status: NO, value: 0, travelNo: true });
+  assert.deepEqual(personInWindow(s, win, person("a", { ...core, "2027-03-01": YES, "2027-03-04": YES }), allowed), { status: YES, value: 1, travelNo: false });
+  // a travel day outside the poll's days is not asked: it costs nothing
+  assert.deepEqual(personInWindow(s, { days: ["2027-03-01", "2027-03-02"] }, person("a", { "2027-03-01": YES, "2027-03-02": YES, "2027-03-03": YES }), allowed),
+    { status: YES, value: 1, travelNo: false });
+  // a person who travels "none" is not checked at all
   assert.equal(personInWindow(s, win, person("a", { ...core, "2027-03-01": NO }, "none"), allowed).status, YES);
 });
 
@@ -210,16 +222,21 @@ test("travel, half a day: neighbour parts with parts, half weight without", () =
   const s = { ...base({ start: "2027-03-01", end: "2027-03-05" }), kind: "days", length: 2, travel: "half" };
   const allowed = new Set(daysOf(s));
   const win = { days: ["2027-03-02", "2027-03-03"] };
-  const r = personInWindow(s, win, person("a", { "2027-03-02": YES, "2027-03-03": YES, "2027-03-01": NO }), allowed);
+  const r = personInWindow(s, win, person("a", { "2027-03-02": YES, "2027-03-03": YES, "2027-03-01": NO, "2027-03-04": YES }), allowed);
   assert.deepEqual(r, { status: YES, value: 0.5, travelNo: false });
+  // the day after left blank: impossible there too, still only half weight
+  assert.deepEqual(personInWindow(s, win, person("a", { "2027-03-02": YES, "2027-03-03": YES, "2027-03-01": YES }), allowed), { status: YES, value: 0.5, travelNo: false });
   const q = { ...s, precision: "quarter", parts: "maen" };
   const qa = new Set(daysOf(q));
   const full = (d, v) => Object.fromEntries("maen".split("").map((p) => [`${d}:${p}`, v]));
-  const core = { ...full("2027-03-02", YES), ...full("2027-03-03", YES) };
+  const core = { ...full("2027-03-02", YES), ...full("2027-03-03", YES), "2027-03-01:n": YES, "2027-03-04:m": YES };
   // the evening before is not the night before: only the LAST enabled part counts
   assert.equal(personInWindow(q, win, person("a", { ...core, "2027-03-01:e": NO }), qa).status, YES);
   assert.equal(personInWindow(q, win, person("a", { ...core, "2027-03-01:n": NO }), qa).status, NO);
   assert.equal(personInWindow(q, win, person("a", { ...core, "2027-03-04:m": MAYBE }), qa).value, 0.6);
+  // the first part of the day after left blank is impossible
+  const { "2027-03-04:m": _, ...noMorning } = core;
+  assert.equal(personInWindow(q, win, person("a", noMorning), qa).travelNo, true);
 });
 
 test("several days: how far the best window stretches, and who drops out", () => {
@@ -261,11 +278,14 @@ test("moments rank single parts of a day", () => {
   assert.equal(r.windows[0].score, 2);
 });
 
-test("heat: counts per status and score per slot", () => {
+test("heat: counts per status and score per slot over the people who answered; blanks are impossible", () => {
   const s = base({ start: "2027-03-01", end: "2027-03-02" });
-  const h = heat(s, [person("a", { "2027-03-01": YES }), person("b", { "2027-03-01": NO })]);
-  assert.deepEqual(h.get("2027-03-01"), { counts: [0, 1, 0, 0, 1], score: 0.5, people: 2 });
-  assert.deepEqual(h.get("2027-03-02").counts, [2, 0, 0, 0, 0]);
+  const h = heat(s, [person("a", { "2027-03-01": YES }), person("b", { "2027-03-01": NO }), person("c", {})]);
+  // counts[0] = has not answered, counts[4] = impossible (an old No, or a blank of someone who answered)
+  assert.deepEqual(h.get("2027-03-01"), { counts: [1, 1, 0, 0, 1], score: 0.5, people: 2 });
+  assert.deepEqual(h.get("2027-03-02"), { counts: [1, 0, 0, 0, 2], score: 0, people: 2 });
+  // nobody answered: nothing to colour
+  assert.deepEqual(heat(s, [person("c", {})]).get("2027-03-01"), { counts: [1, 0, 0, 0, 0], score: 0, people: 0 });
 });
 
 test("suggested dates: around a date, give or take, stretched by the event's length (D26)", () => {
@@ -296,7 +316,7 @@ test("suggested dates: around a date, give or take, stretched by the event's len
   }
 });
 
-test("ranking order, each rule alone: score, then fewest blanks, then earliest", () => {
+test("ranking order, each rule alone: fewest impossible, then score, then earliest", () => {
   const s = base({ start: "2027-03-01", end: "2027-03-02" });
   const order = (people) => rank(s, people).windows.map((w) => w.days[0]);
   // same No (none), different score: the higher score first even though it is later
@@ -304,13 +324,16 @@ test("ranking order, each rule alone: score, then fewest blanks, then earliest",
     order([person("Ana", { "2027-03-01": YES, "2027-03-02": YES }), person("Bo", { "2027-03-01": MAYBE, "2027-03-02": YES })]),
     ["2027-03-02", "2027-03-01"],
   );
-  // same No and same score (3 Yes = 5 Maybe = 3): the one with fewer blanks first even though it is later
+  // a higher score does not beat fewer impossible: 3 Yes and 2 blanks (impossible) lose to 5 Maybe
   const yesThenMaybe = { "2027-03-01": YES, "2027-03-02": MAYBE };
-  const r = rank(s, [
+  const people = [
     person("Ana", yesThenMaybe), person("Bo", yesThenMaybe), person("Cy", yesThenMaybe),
     person("Dan", { "2027-03-02": MAYBE }), person("Eve", { "2027-03-02": MAYBE }),
-  ]).windows;
-  assert.deepEqual(r.map((w) => [w.days[0], w.score, w.blank]), [["2027-03-02", 3, 0], ["2027-03-01", 3, 2]]);
+  ];
+  const r = rank(s, people).windows;
+  assert.deepEqual(r.map((w) => [w.days[0], w.no, w.score]), [["2027-03-02", 0, 3], ["2027-03-01", 2, 3]]);
+  // someone who has not answered changes nothing
+  assert.deepEqual(rank(s, [...people, person("Zed", {})]).windows.map((w) => [w.days[0], w.no, w.score]), [["2027-03-02", 0, 3], ["2027-03-01", 2, 3]]);
   // everything equal: the earliest first
   assert.deepEqual(order([person("Ana", { "2027-03-01": YES, "2027-03-02": YES })]), ["2027-03-01", "2027-03-02"]);
 });
