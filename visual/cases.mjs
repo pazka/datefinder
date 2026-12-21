@@ -185,13 +185,15 @@ async function sendDraft(p) {
 /** Picks a brush and waits until the bar shows it picked (on a slow phone the tap can land late). */
 async function pick(p, status) {
   const sel = `.brush[data-status="${status}"]`;
+  const r0 = await p.evaluate("document.documentElement.dataset.renders");
   await click(p, sel);
+  const r1 = await p.evaluate("document.documentElement.dataset.renders");
   const what = await p.evaluate(`(() => {
     const b = document.querySelector('${sel}').getBoundingClientRect();
     const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-    return (at?.tagName || 'none') + '.' + (at?.className || '') + ' ' + JSON.stringify([Math.round(b.top), Math.round(b.height), innerHeight]);
+    return (at?.tagName || 'none') + '.' + (at?.className || '') + ' in ' + (at?.closest('button')?.className || 'no button') + ' ' + JSON.stringify([Math.round(b.top), Math.round(b.height), innerHeight, document.activeElement?.tagName]);
   })()`);
-  await must(p, `document.querySelector('.brush.on')?.dataset.status === '${status}'`, `the brush ${status} was not picked (at its centre: ${what})`);
+  await must(p, `document.querySelector('.brush.on')?.dataset.status === '${status}'`, `the brush ${status} was not picked (at its centre: ${what}; renders ${r0} → ${r1})`);
 }
 
 /** The draft line above the bar, or null. */
