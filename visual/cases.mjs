@@ -182,6 +182,12 @@ async function sendDraft(p) {
   await must(p, "document.querySelector('#validate').disabled && !document.querySelector('.fill-hint.draft')", "the draft was not sent");
 }
 
+/** Picks a brush and waits until the bar shows it picked (on a slow phone the tap can land late). */
+async function pick(p, status) {
+  await click(p, `.brush[data-status="${status}"]`);
+  await must(p, `document.querySelector('.brush.on')?.dataset.status === '${status}'`, `the brush ${status} was not picked`);
+}
+
 /** The draft line above the bar, or null. */
 const draftLine = "document.querySelector('.fill-hint.draft strong')?.textContent || null";
 
@@ -623,15 +629,15 @@ export const CASES = [
       // Farid has answered (the old No): no first-visit line
       await must(p, "!document.querySelector('.fill-hint')", "someone with an old No gets the first-visit line");
       // erasing it changes nothing that shows: nothing to send
-      await click(p, '.brush[data-status="0"]');
+      await pick(p, 0);
       await press(p, day("2027-01-12"), 60);
       await must(p, "!document.querySelector('.fill-hint.draft') && document.querySelector('#validate').disabled", "erasing an old No counts as a change");
       // painting over it does; painting a day back as it was sent takes it out of the draft
-      await click(p, '.brush[data-status="2"]');
+      await pick(p, 2);
       await press(p, day("2027-01-12"), 60);
       await press(p, day("2027-01-13"), 60);
       await must(p, `${draftLine} === '2 dates pas encore envoyées' && document.querySelector('#validate').textContent === 'Valider (2)' && document.querySelector('#discard').textContent === 'Annuler'`, "the French draft line or buttons are wrong");
-      await click(p, '.brush[data-status="0"]');
+      await pick(p, 0);
       await press(p, day("2027-01-13"), 60);
       await must(p, `${draftLine} === '1 date pas encore envoyée'`, "a day painted back as sent stays in the draft");
       await sendDraft(p);
