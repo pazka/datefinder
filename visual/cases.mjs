@@ -550,6 +550,16 @@ export const CASES = [
       await p.evaluate("scrollTo(0, 0)");
       await click(p, "#fill");
       await must(p, "/If needed/.test(document.querySelector('.sheet h3')?.textContent || '')", "the fill sheet does not name the brush");
+      // with the eraser, the sheet says it fills with a blank (impossible), not "Not answered yet"
+      await click(p, ".sheet .x");
+      await click(p, '.brush[data-status="0"]');
+      await click(p, "#fill");
+      await must(p, "document.querySelector('.sheet h3')?.textContent === \"Fill with “Blank (can't)”\"", "the fill sheet does not name the eraser as a blank");
+      await click(p, ".sheet .x");
+      await click(p, '.brush[data-status="3"]');
+      await p.evaluate("scrollTo(0, 0)");
+      await click(p, "#fill");
+      await must(p, "/If needed/.test(document.querySelector('.sheet h3')?.textContent || '')", "the fill sheet does not name the brush");
     },
   },
   {
@@ -691,6 +701,8 @@ export const CASES = [
       await open(p, base, `/p/${id}`);
       await click(p, '[data-tab="table"]');
       await must(p, "document.querySelectorAll('.grid-table tbody tr').length === 6 && document.querySelectorAll('.grid-table thead th').length === 85", "the table is not 6 people x 84 days");
+      // Farid filled nothing: his row (only his) is marked as not answered
+      await must(p, "[...document.querySelectorAll('.grid-table tbody tr.waiting')].map((r) => r.querySelector('.who-btn').textContent).join() === 'Farid'", "the not-answered row is not Farid's alone");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -718,8 +730,16 @@ export const CASES = [
     id: "G6-empty-poll", path: "/", mask: [".expiry"],
     steps: async (p, base) => {
       const { id } = await call(base, "POST", "/api/polls", { ...TRIP, title: "Nobody yet", description: "" });
+      // two people joined but filled nothing yet: nobody has answered, so nothing is impossible yet
+      await call(base, "POST", `/api/polls/${id}/people`, { name: "Ana" });
+      await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
       await open(p, base, `/p/${id}`);
       await must(p, "/No answers yet/.test(document.querySelector('.band-recap').textContent)", "an empty poll should say there is no answer yet");
+      await click(p, '[data-tab="all"]');
+      await must(p, "(() => { const d = [...document.querySelectorAll('.mode-all .day.on .disc')]; return d.length === 84 && d.every((x) => x.classList.contains('s0') && !x.style.background) && !document.querySelector('.no-dot'); })()",
+        "before anyone answers, Everyone paints days (impossible) instead of hatching them");
+      await click(p, '[data-tab="me"]');
+      await must(p, "document.querySelectorAll('.chips.names .chip').length === 2", "the picker does not offer the two names");
     },
   },
   {
