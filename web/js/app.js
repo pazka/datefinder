@@ -901,14 +901,47 @@ function pollPage(id) {
     render();
   }
 
+  /** A day of a poll with several moments: a column per moment (with how many are free), a row per person. */
+  function dayGrid(date) {
+    const parts = partsOf(P.s);
+    const hm = heat(P.s, P.people);
+    const keys = parts.map((p) => slotKey(date, p));
+    const head = h("tr", {}, h("th", { class: "corner", scope: "col" }),
+      keys.map((k, i) => {
+        const x = hm.get(k);
+        const free = x.counts[YES];
+        const bar = h("span", { class: `heat-bar ${x.people ? "" : "s0"}` });
+        if (x.people) bar.style.background = heatColor(x.score);
+        return h("th", { scope: "col", dataset: { part: parts[i] } },
+          h("span", { class: "moment-name", text: t(`part_${parts[i]}`) }), bar,
+          h("span", { class: "free", text: t("freeCount", { n: free }) }));
+      }));
+    const rows = P.people.map((person) => {
+      const name = h("th", { scope: "row", text: person.name });
+      if (!hasAnswered(person)) {
+        return h("tr", { class: `waiting ${person.id === P.me ? "me" : ""}` }, name, h("td", { colspan: String(keys.length), class: "not-yet", text: t("waiting") }));
+      }
+      return h("tr", { class: person.id === P.me ? "me" : "" }, name,
+        keys.map((k) => {
+          const st = shown(person.answers.get(k));
+          return st === BLANK ? h("td", { class: "cant", text: t("impossible") }) : h("td", { class: `s${st}`, text: t(STATUS_NAMES[st]) });
+        }));
+    });
+    return h("div", { class: "day-grid-wrap" }, h("table", { class: `day-grid parts-${parts.length}` }, h("thead", {}, head), h("tbody", {}, rows)));
+  }
+
   function sheetView() {
     if (!P.sheet) return null;
     const { kind, data } = P.sheet;
     let title = "";
     let body = [];
-    if (kind === "day") {
-      title = data.part ? `${shortDate(data.date)} · ${t(`part_${data.part}`)}` : shortDate(data.date);
-      const keys = data.part ? [slotKey(data.date, data.part)] : partsOf(P.s).length ? partsOf(P.s).map((p) => slotKey(data.date, p)) : [data.date];
+    if (kind === "day" && partsOf(P.s).length > 1) {
+      // every moment of the day side by side, one row per person: the whole day in one look
+      title = shortDate(data.date);
+      body = [dayGrid(data.date)];
+    } else if (kind === "day") {
+      title = shortDate(data.date);
+      const keys = partsOf(P.s).length ? partsOf(P.s).map((p) => slotKey(data.date, p)) : [data.date];
       body = keys.map((k) => {
         const [, p] = k.split(":");
         const statusIn = (x) => (hasAnswered(x) ? x.answers.get(k) || NO : BLANK);
@@ -1197,8 +1230,7 @@ function pollPage(id) {
       grid.addEventListener("click", (e) => {
         const cell = e.target.closest(".day.on");
         if (!cell) return;
-        const b = e.target.closest(".band-part");
-        openSheet("day", { date: cell.dataset.date, part: b?.dataset.part || null });
+        openSheet("day", { date: cell.dataset.date }); // the whole day, wherever the day was touched
       });
     }
     return grid;

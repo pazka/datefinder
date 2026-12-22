@@ -1411,6 +1411,45 @@ export const CASES = [
   },
 
   {
+    id: "D5-day-moments", path: "/", mask: [".expiry"],
+    steps: async (p, base) => {
+      // Everyone, a 3-moment poll: touching a day anywhere shows all its moments side by side (owner, 2026-12-22)
+      const { id } = await call(base, "POST", "/api/polls", {
+        title: "Dîner d'équipe", description: "", kind: "moment", precision: "quarter", parts: "aen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111100",
+      });
+      const people = {};
+      for (const name of ["Ana", "Bastien", "Chloé", "Farid"]) people[name] = (await call(base, "POST", `/api/polls/${id}/people`, { name })).id;
+      const paint = (name, status, slots) => call(base, "POST", `/api/polls/${id}/people/${people[name]}/paint`, { status, slots });
+      await paint("Ana", 1, ["2027-01-13:a", "2027-01-13:e"]);
+      await paint("Ana", 2, ["2027-01-13:n"]);
+      await paint("Bastien", 1, ["2027-01-13:e", "2027-01-14:e"]);
+      await paint("Bastien", 3, ["2027-01-13:a"]);
+      await paint("Chloé", 1, ["2027-01-13:e", "2027-01-20:a"]); // Farid has not answered
+      await open(p, base, `/p/${id}`, { lang: "fr", me: { id, pid: people.Ana } });
+      await click(p, '[data-tab="all"]');
+      const grid = "document.querySelector('.sheet .day-grid')";
+      const read = `(() => { const g = ${grid}; if (!g) return null; return { title: document.querySelector('.sheet h3').textContent, head: [...g.querySelectorAll('thead th:not(.corner)')].map((th) => th.querySelector('.moment-name').textContent + '/' + th.querySelector('.free').textContent), rows: [...g.querySelectorAll('tbody tr')].map((r) => [...r.children].map((c) => c.textContent).join('|')) }; })()`;
+      const want = {
+        title: "mer. 13 janv.",
+        head: ["Après-midi/1 dispo", "Soirée/3 dispo", "Nuit/0 dispo"],
+        rows: ["Ana|Disponible|Disponible|Peut-être", "Bastien|Si besoin|Disponible|Impossible", "Chloé|Impossible|Disponible|Impossible", "Farid|Pas encore répondu"],
+      };
+      // touched on its bottom band (the night), then on its number: the same whole day both times
+      for (const target of ['.mode-all .day[data-date="2027-01-13"] .band-part[data-part="n"]', '.mode-all .day[data-date="2027-01-13"] .num']) {
+        await click(p, target);
+        await must(p, `!!${grid}`, `touching ${target} did not open the day with all its moments`);
+        const got = await p.evaluate(read);
+        assert(got.title === want.title && JSON.stringify(got.head) === JSON.stringify(want.head) && JSON.stringify(got.rows) === JSON.stringify(want.rows), `the day detail after touching ${target}: ${JSON.stringify(got)}`);
+        await must(p, "document.querySelectorAll('.sheet .who-line').length === 0 && !!document.querySelector('.sheet .day-grid tr.me') && document.querySelector('.sheet .day-grid tr.me th').textContent === 'Ana'", "the day detail also lists by status, or does not mark me");
+        await must(p, "(() => { const s = document.querySelector('.sheet'); return s.scrollWidth <= s.clientWidth; })()", "the day detail is wider than the sheet");
+        if (target.endsWith(".num")) break;
+        await click(p, ".sheet .x");
+        await must(p, "!document.querySelector('.sheet')", "the day detail did not close");
+      }
+    },
+  },
+
+  {
     id: "D3-moment-sheet", path: "/", mask: [".expiry"],
     steps: async (p, base) => {
       // in French, as the owner's mock-up: an afternoon + evening poll with a description
