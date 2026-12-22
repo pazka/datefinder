@@ -75,17 +75,20 @@ function nowMs() {
 // can leave one letter alone on the next line (#95). Measured with the page's own font, whatever it is.
 let measure;
 function fitNames(scope) {
-  for (const th of scope.querySelectorAll(".day-grid tbody th")) {
-    th.style.fontSize = "";
-    const word = th.textContent.split(/[\s-]+/).reduce((a, w) => (w.length > a.length ? w : a), "");
+  // the people's names and the moment names ("Afternoon" in a wide font, #95)
+  for (const el of scope.querySelectorAll(".day-grid tbody th, .day-grid .moment-name")) {
+    el.style.fontSize = "";
+    const word = el.textContent.split(/[\s-]+/).reduce((a, w) => (w.length > a.length ? w : a), "");
     if (word.length < 6) continue;
-    const cs = getComputedStyle(th);
-    const room = th.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const cell = el.closest("th");
+    const box = getComputedStyle(cell);
+    const room = cell.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight);
+    const cs = getComputedStyle(el);
     const size = parseFloat(cs.fontSize);
     measure ||= document.createElement("canvas").getContext("2d");
     measure.font = `${cs.fontWeight} ${size}px ${cs.fontFamily}`;
     const wide = measure.measureText(word).width;
-    if (wide > room && room > 0) th.style.fontSize = `${Math.max(10, Math.floor((size * room * 10) / wide) / 10)}px`;
+    if (wide > room && room > 0) el.style.fontSize = `${Math.max(9, Math.floor((size * room * 10) / wide) / 10)}px`;
   }
 }
 addEventListener("resize", () => fitNames(document));
