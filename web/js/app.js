@@ -917,7 +917,7 @@ function pollPage(id) {
           h("span", { class: "free", text: t("freeCount", { n: free }) }));
       }));
     const rows = P.people.map((person) => {
-      const name = h("th", { scope: "row", text: person.name });
+      const name = h("th", { scope: "row", title: person.name, text: person.name }); // a long name wraps, never cut
       if (!hasAnswered(person)) {
         return h("tr", { class: `waiting ${person.id === P.me ? "me" : ""}` }, name, h("td", { colspan: String(keys.length), class: "not-yet", text: t("waiting") }));
       }

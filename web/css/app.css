@@ -315,12 +315,13 @@ tr.me .who-btn { background: var(--hero); color: #fff; }
 .day-grid th, .day-grid td { padding: 0; }
 .day-grid thead th { vertical-align: bottom; text-align: left; padding-bottom: 4px; position: sticky; top: 64px; background: var(--paper); z-index: 2; }
 .day-grid .corner { width: 28%; }
-.day-grid.parts-4 .corner { width: 21%; }
-.day-grid .moment-name { display: block; font-size: 13px; font-weight: 900; hyphens: auto; }
+.day-grid.parts-4 .corner { width: 25%; }
+.day-grid.parts-4 .moment-name { font-size: 12px; }
+.day-grid .moment-name { display: block; font-size: 13px; font-weight: 900; hyphens: auto; overflow-wrap: break-word; }
 .day-grid .heat-bar { display: block; height: 8px; margin: 4px 0 3px; }
 .day-grid .free { display: block; font-size: 12px; font-weight: 700; color: var(--ink-soft); }
-.day-grid tbody th { font-size: 14px; font-weight: 800; text-align: left; padding-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.day-grid tbody td { height: 30px; font-size: 12px; line-height: 1.15; font-weight: 800; padding: 2px 5px; hyphens: auto; }
+.day-grid tbody th { font-size: 14px; line-height: 1.15; font-weight: 800; text-align: left; padding-right: 6px; hyphens: auto; overflow-wrap: break-word; }
+.day-grid tbody td { height: 30px; font-size: 12px; line-height: 1.15; font-weight: 800; padding: 2px 5px; hyphens: auto; overflow-wrap: break-word; }
 .day-grid td.cant { background: var(--paper-2); color: var(--ink-soft); font-weight: 600; }
 .day-grid td.not-yet { color: var(--ink-soft); font-style: italic; font-weight: 600; }
 .day-grid tr.waiting th { color: var(--ink-soft); }
