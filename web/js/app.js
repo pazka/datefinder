@@ -511,16 +511,20 @@ function pollPage(id) {
   };
   let stop = () => {};
   // once the page is left (another page is drawn), an answer that comes late draws nothing
-  // the send of a page left before its answer is over (BRIEF D11): this page, open on the same poll
-  // and person, may send again, and takes back what that send did not deliver; a page still loading
-  // leaves its draft alone (it reads the browser, where that send put the days back, once loaded)
+  // a send of this tab for the person shown here, from a page left since or while another person was
+  // picked (BRIEF D11): what it delivered is shown at once (live updates may be off) and leaves the
+  // draft if it still holds it; once it is over, Send is back. A page still loading leaves the draft
+  // alone: it reads it from the browser, where that send kept it up to date.
   const sendDone = (e) => {
     if (P.left || e.detail.key !== `${P.id}.${P.me}`) return;
-    if (P.data && P.draftFor === P.me && e.detail.entries.length) {
-      for (const [k, v] of e.detail.entries) if (!P.draft.has(k)) P.draft.set(k, v);
-      pruneDraft();
-      saveDraft();
-      P.sent = false;
+    const me = mePerson();
+    if (P.data && P.draftFor === P.me && me) {
+      for (const [k, status] of e.detail.delivered) {
+        if (status === BLANK) me.answers.delete(k);
+        else me.answers.set(k, status);
+        if (P.draft.get(k) === status) P.draft.delete(k);
+      }
+      if (e.detail.delivered.length) saveDraft();
     }
     if (!P.gesture) render();
   };
@@ -566,18 +570,18 @@ function pollPage(id) {
   const draftKey = () => `draft.${P.id}.${P.me}`;
   /** What the server has, or is being sent, for me on slot `k`: a paint during a send compares
    *  with what is on its way, so painting a day back to its old status is still a change. */
-  const sentStatus = (k) => {
-    const flight = flights.get(`${P.id}.${P.me}`);
-    if (flight && flight.has(k)) return flight.get(k);
-    return mePerson()?.answers.get(k) || BLANK;
-  };
-  /** What I see on slot `k` while filling: my draft over what was sent. */
+  /** What the server has for me on slot `k`. */
+  const sentStatus = (k) => mePerson()?.answers.get(k) || BLANK;
+  /** Slot `k` of mine is on its way to the server (a send of this tab, from this page or one left). */
+  const inFlight = (k) => !!flights.get(`${P.id}.${P.me}`)?.has(k);
   const myStatus = (k) => (P.draft.has(k) ? P.draft.get(k) : sentStatus(k));
   /** The number of days my draft changes. */
   const draftDays = () => new Set([...P.draft.keys()].map((k) => k.split(":")[0])).size;
 
+  // A day stays in my draft (and in the browser) until the server has taken it: while it is on its
+  // way, whatever is painted on it is kept as it is, so a send that fails or never ends loses nothing.
   function setDraft(k, status) {
-    if (shown(status) === shown(sentStatus(k))) P.draft.delete(k); // back to what was sent (an old No is blank)
+    if (!inFlight(k) && shown(status) === shown(sentStatus(k))) P.draft.delete(k); // back to what was sent (an old No is blank)
     else P.draft.set(k, status);
   }
 
@@ -586,7 +590,7 @@ function pollPage(id) {
     const valid = new Set(P.slots);
     let changed = false;
     for (const [k, v] of P.draft) {
-      if (!valid.has(k) || shown(v) === shown(sentStatus(k))) {
+      if (!valid.has(k) || (!inFlight(k) && shown(v) === shown(sentStatus(k)))) {
         P.draft.delete(k);
         changed = true;
       }
@@ -689,7 +693,7 @@ function pollPage(id) {
     flights.set(key, flight);
     render();
     // the draft this send belongs to is in this page only while the page is open and the person picked;
-    // otherwise it is in the browser, written by the page that shows it now
+    // otherwise it is in the browser, and maybe in another page of this tab
     const mine = () => !P.left && P.me === me.id;
     const byStatus = new Map();
     for (const [k, v] of flight) {
@@ -701,47 +705,45 @@ function pollPage(id) {
         for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
           const chunk = list.slice(i, i + LIMITS.strokeSlots);
           await send(() => api.paint(P.id, me.id, { status, slots: chunk }));
-          // what was sent is now on the server; a day painted again meanwhile stays as it is
+          // what was sent is now on the server: it leaves the draft, unless painted again meanwhile
           for (const k of chunk) {
             if (status === BLANK) me.answers.delete(k);
             else me.answers.set(k, status);
             flight.delete(k);
-            if (mine() && P.draft.get(k) === status) P.draft.delete(k);
           }
-          if (mine()) saveDraft();
+          if (mine()) {
+            for (const k of chunk) if (P.draft.get(k) === status) P.draft.delete(k);
+            saveDraft();
+          } else delivered(key, chunk.map((k) => [k, status]));
         }
       }
       if (mine()) {
         P.sent = !P.draft.size;
         toast(t("sentToast"));
       }
-    } catch {
-      // the toast says why; what was not delivered goes back into the draft, unless painted again
-      // (compared with what the server has: the send is over)
-      flights.delete(key);
-      if (mine()) {
-        for (const [k, v] of flight) if (!P.draft.has(k)) P.draft.set(k, v);
-      } else {
-        const stored = local.get(`draft.${key}`, null);
-        const kept = new Map((Array.isArray(stored) ? stored : [])
-          .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
-        for (const [k, v] of flight) if (!kept.has(k)) kept.set(k, v);
-        local.set(`draft.${key}`, kept.size ? [...kept] : null);
-      }
-    }
+    } catch { /* the toast says why; what was not delivered is still in the draft */ }
     flights.delete(key);
-    // what was not delivered is still in `flight`; the page that shows this draft now hears of it
-    if (!mine()) dispatchEvent(new CustomEvent("df-sent", { detail: { key, entries: [...flight] } }));
+    if (!mine()) dispatchEvent(new CustomEvent("df-sent", { detail: { key, delivered: [], done: true } }));
     P.sending = false;
     P.inflight--;
     if (P.left) return;
     if (P.me !== null && pruneDraft()) saveDraft();
-    else if (P.me === me.id) saveDraft();
     // a change heard while sending is ours unless it is newer than what the server answered us
     if (P.heard > P.version) P.pending = true;
     P.heard = 0;
     render();
     settle();
+  }
+
+  /** What a send delivered for a draft not shown by this page: it leaves the browser's copy if that
+   *  still holds it, and the page that shows that draft now hears of it. */
+  function delivered(key, entries) {
+    const stored = local.get(`draft.${key}`, null);
+    const kept = new Map((Array.isArray(stored) ? stored : [])
+      .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
+    for (const [k, status] of entries) if (kept.get(k) === status) kept.delete(k);
+    local.set(`draft.${key}`, kept.size ? [...kept] : null);
+    dispatchEvent(new CustomEvent("df-sent", { detail: { key, delivered: entries, done: false } }));
   }
 
   function discard() {

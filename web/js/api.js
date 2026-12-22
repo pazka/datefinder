@@ -9,6 +9,9 @@ export class ApiError extends Error {
   }
 }
 
+/** A write that has no answer after this long fails ("network"): the page never waits on it for good. */
+export const WRITE_TIMEOUT_MS = 20000;
+
 async function call(method, path, body) {
   let res;
   try {
@@ -17,6 +20,7 @@ async function call(method, path, body) {
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
+      signal: method === "GET" ? undefined : AbortSignal.timeout(WRITE_TIMEOUT_MS),
     });
   } catch {
     throw new ApiError(0, "network");
