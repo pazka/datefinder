@@ -511,19 +511,23 @@ function pollPage(id) {
   };
   let stop = () => {};
   // once the page is left (another page is drawn), an answer that comes late draws nothing
-  // a send of a page left before its answer gives back what it did not deliver (BRIEF D11)
-  const takeBack = (e) => {
+  // the send of a page left before its answer is over (BRIEF D11): this page, open on the same poll
+  // and person, may send again, and takes back what that send did not deliver; a page still loading
+  // leaves its draft alone (it reads the browser, where that send put the days back, once loaded)
+  const sendDone = (e) => {
     if (P.left || e.detail.key !== `${P.id}.${P.me}`) return;
-    for (const [k, v] of e.detail.entries) if (!P.draft.has(k)) P.draft.set(k, v);
-    pruneDraft();
-    saveDraft();
-    P.sent = false;
+    if (P.data && P.draftFor === P.me && e.detail.entries.length) {
+      for (const [k, v] of e.detail.entries) if (!P.draft.has(k)) P.draft.set(k, v);
+      pruneDraft();
+      saveDraft();
+      P.sent = false;
+    }
     if (!P.gesture) render();
   };
-  addEventListener("df-draft", takeBack);
+  addEventListener("df-sent", sendDone);
   cleanup = () => {
     P.left = true;
-    removeEventListener("df-draft", takeBack);
+    removeEventListener("df-sent", sendDone);
     stop();
   };
 
@@ -551,6 +555,8 @@ function pollPage(id) {
   }
 
   const mePerson = () => P.people.find((p) => p.id === P.me) || null;
+  /** A send is on its way: this page's, or one of a page of this poll and person that was left. */
+  const sendingNow = () => P.sending || flights.has(`${P.id}.${P.me}`);
 
   /* ---- my draft: what I painted and have not sent yet (owner, 2026-12-21) ----
      Painting only changes the draft. It is kept in this browser (per poll and person), so leaving
@@ -675,7 +681,7 @@ function pollPage(id) {
   /** Sends my draft, then drops it. On a failure what was not saved stays in the draft. */
   async function validate() {
     const me = mePerson();
-    if (!me || !P.draft.size || P.sending) return;
+    if (!me || !P.draft.size || sendingNow()) return; // one send at a time for a person, in the whole tab
     P.sending = true;
     P.inflight++; // no reload between the requests
     const key = `${P.id}.${me.id}`;
@@ -712,7 +718,7 @@ function pollPage(id) {
     } catch {
       // the toast says why; what was not delivered goes back into the draft, unless painted again
       // (compared with what the server has: the send is over)
-      if (flights.get(key) === flight) flights.delete(key);
+      flights.delete(key);
       if (mine()) {
         for (const [k, v] of flight) if (!P.draft.has(k)) P.draft.set(k, v);
       } else {
@@ -721,11 +727,11 @@ function pollPage(id) {
           .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
         for (const [k, v] of flight) if (!kept.has(k)) kept.set(k, v);
         local.set(`draft.${key}`, kept.size ? [...kept] : null);
-        // the page that shows this draft now (this poll opened again) takes the days back too
-        dispatchEvent(new CustomEvent("df-draft", { detail: { key, entries: [...flight] } }));
       }
     }
-    if (flights.get(key) === flight) flights.delete(key);
+    flights.delete(key);
+    // what was not delivered is still in `flight`; the page that shows this draft now hears of it
+    if (!mine()) dispatchEvent(new CustomEvent("df-sent", { detail: { key, entries: [...flight] } }));
     P.sending = false;
     P.inflight--;
     if (P.left) return;
@@ -1221,7 +1227,7 @@ function pollPage(id) {
   function brushBar() {
     const parts = partsOf(P.s);
     const n = draftDays();
-    return h("div", { class: "brushbar", role: "toolbar", "aria-busy": P.sending ? "true" : null },
+    return h("div", { class: "brushbar", role: "toolbar", "aria-busy": sendingNow() ? "true" : null },
       fillHint(),
       parts.length > 1 ? h("button", {
         type: "button", class: `moment ${P.part ? "on" : ""}`, id: "moment", "aria-haspopup": "dialog",
@@ -1239,8 +1245,8 @@ function pollPage(id) {
             onclick: () => { P.brush = st; render(); },
           }, h("span", { text: brushName(st) })))),
       h("div", { class: "tools" },
-        h("button", { type: "button", class: "tool", id: "discard", disabled: !P.draft.size || P.sending, text: t("discard"), onclick: discard }),
-        h("button", { type: "button", class: "tool go", id: "validate", disabled: !P.draft.size || P.sending, text: n ? t("validateN", { n }) : t("validate"), onclick: validate })));
+        h("button", { type: "button", class: "tool", id: "discard", disabled: !P.draft.size || sendingNow(), text: t("discard"), onclick: discard }),
+        h("button", { type: "button", class: "tool go", id: "validate", disabled: !P.draft.size || sendingNow(), text: n ? t("validateN", { n }) : t("validate"), onclick: validate })));
   }
 
   function editForm() {

@@ -743,7 +743,7 @@ export const CASES = [
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
       // the days Ana paints below start blank for her, whatever the seed drew
-      await call(base, "POST", `/api/polls/${id}/people/${pids.Ana}/paint`, { status: 0, slots: ["2027-01-15", "2027-01-16", "2027-01-17", "2027-01-20", "2027-01-22", "2027-01-23", "2027-01-24", "2027-01-26", "2027-01-27", "2027-01-28", "2027-03-25"] });
+      await call(base, "POST", `/api/polls/${id}/people/${pids.Ana}/paint`, { status: 0, slots: ["2027-01-15", "2027-01-16", "2027-01-17", "2027-01-20", "2027-01-22", "2027-01-23", "2027-01-24", "2027-01-26", "2027-01-27", "2027-01-28", "2027-01-29", "2027-01-30", "2027-01-31", "2027-03-25"] });
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
       // what this browser keeps for a person's draft, as "date=status" sorted; waits for `want`
       const storedIs = (pid, want, what) => must(p, `JSON.stringify(JSON.parse(localStorage.getItem("df.draft.${id}.${pid}") || "[]").map((e) => e.join("=")).sort()) === ${JSON.stringify(JSON.stringify(want))}`, what, 3000);
@@ -950,6 +950,59 @@ export const CASES = [
       off();
       await p.evaluate(`history.pushState(null, "", "/p/${id}"); dispatchEvent(new PopStateEvent("popstate"))`);
       await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && !document.querySelector('.fill-hint.draft')", "the poll did not open again");
+      // 13. the send of a left page fails while the poll, opened again, is still loading: the draft is kept
+      let releasedD;
+      const loadedD = new Promise((ok) => (releasedD = ok));
+      off = p.on("Fetch.requestPaused", (e) => {
+        if (e.request.method === "GET") {
+          setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}).then(releasedD), 3500);
+        } else {
+          setTimeout(() => p.send("Fetch.fulfillRequest", {
+            requestId: e.requestId, responseCode: 503, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+            body: Buffer.from('{"error":"unavailable"}').toString("base64"),
+          }).catch(() => {}), 2000);
+        }
+      });
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Request" }, { urlPattern: `*/api/polls/${id}`, requestStage: "Response" }] });
+      await p.evaluate("document.querySelector('#toast').textContent = ''");
+      await pick(p, 2);
+      await press(p, day("2027-01-29"), 60);
+      await click(p, "#validate");
+      await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await pick(p, 3);
+      await press(p, day("2027-01-30"), 60);
+      await click(p, ".brand");
+      await must(p, "document.documentElement.dataset.view === 'home'", "the logo did not lead home");
+      await p.evaluate("history.back()");
+      await must(p, "/Could not save/.test(document.querySelector('#toast')?.textContent || '') && !document.querySelector('.brushbar')", "the send did not fail while the poll was loading: the case proves nothing", 4000);
+      await storedIs(pids.Ana, ["2027-01-29=2", "2027-01-30=3"], "a failed send while the poll was loading wiped the draft in the browser");
+      await loadedD;
+      await must(p, `document.querySelector('.mebar strong')?.textContent === 'Ana' && ${draftLine} === '2 dates not sent yet'`, "once loaded, the poll does not show the draft that was not sent");
+      await p.send("Fetch.disable");
+      off();
+      await sendDraft(p);
+      await serverHas(base, id, "Ana", { "2027-01-29": 2, "2027-01-30": 3 }, "the draft was not sent");
+      // 14. while the send of a left page is on its way, the poll opened again sends nothing (Send and
+      // Cancel off) and compares its paints with what is on its way; once it is answered, Send is back
+      let releasedE;
+      const answeredE = new Promise((ok) => (releasedE = ok));
+      off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}).then(releasedE), 4000));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Request" }] });
+      await pick(p, 2);
+      await press(p, day("2027-01-31"), 60);
+      await click(p, "#validate");
+      await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await leaveAndBack();
+      await pick(p, 0);
+      await press(p, day("2027-01-31"), 60);
+      await must(p, `${draftLine} === '1 date not sent yet' && document.querySelector('.brushbar').getAttribute('aria-busy') === 'true' && document.querySelector('#validate').disabled && document.querySelector('#discard').disabled`, "the poll opened again can send while the send of the page left is on its way, or lost the erase", 1500);
+      await answeredE;
+      await serverHas(base, id, "Ana", { "2027-01-31": 2 }, "the send of the page left did not arrive");
+      await must(p, `!document.querySelector('.brushbar[aria-busy]') && !document.querySelector('#validate').disabled && ${draftLine} === '1 date not sent yet'`, "once the send of the page left is answered, Send is not back");
+      await p.send("Fetch.disable");
+      off();
+      await sendDraft(p);
+      await serverHas(base, id, "Ana", { "2027-01-31": 0 }, "the erase was not sent");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
