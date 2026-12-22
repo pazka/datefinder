@@ -515,6 +515,7 @@ export const CASES = [
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
       await open(p, base, `/p/${id}`);
+      await must(p, "document.querySelector('button[data-tab=\"me\"]')?.textContent === 'Me' && document.querySelector('button[data-tab=\"all\"]')?.textContent.startsWith('Everyone')", "the first tab is not called Me (owner, 2026-12-22)");
       // "Who are you?": picking my name is enough (no new person), and the page remembers it
       await click(p, await byText(p, ".chips.names .chip", "Ana", "t-ana"));
       await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && document.querySelectorAll('.mode-me .day.on').length === 84", "Ana's calendar is not shown");
@@ -1426,6 +1427,7 @@ export const CASES = [
       await paint("Bastien", 3, ["2027-01-13:a"]);
       await paint("Chloé", 1, ["2027-01-13:e", "2027-01-20:a"]); // Farid has not answered
       await open(p, base, `/p/${id}`, { lang: "fr", me: { id, pid: people.Ana } });
+      await must(p, "document.querySelector('button[data-tab=\"me\"]')?.textContent === 'Moi' && document.querySelector('button[data-tab=\"all\"]')?.textContent.startsWith('Tout le monde')", "the first tab is not called Moi (owner, 2026-12-22)");
       await click(p, '[data-tab="all"]');
       const grid = "document.querySelector('.sheet .day-grid')";
       const read = `(() => { const g = ${grid}; if (!g) return null; return { title: document.querySelector('.sheet h3').textContent, head: [...g.querySelectorAll('thead th:not(.corner)')].map((th) => th.querySelector('.moment-name').textContent + '/' + th.querySelector('.free').textContent), rows: [...g.querySelectorAll('tbody tr')].map((r) => [...r.children].map((c) => c.textContent).join('|')) }; })()`;
@@ -1460,6 +1462,41 @@ export const CASES = [
       // every name is read whole, on 2 lines if it must: Marie-Claire and Marie-Anne never look the same
       await must(p, "[...document.querySelectorAll('.sheet .day-grid tbody th')].every((th) => { const r = document.createRange(); r.selectNodeContents(th); return r.getBoundingClientRect().width <= th.clientWidth + 0.5 && th.title === th.textContent; })", "a person's name is cut in the 4-moment day detail");
       await must(p, "(() => { const s = document.querySelector('.sheet'); return s.scrollWidth <= s.clientWidth; })()", "the 4-moment day detail is wider than the sheet");
+    },
+  },
+
+  {
+    id: "D6-day-many", path: "/", dark: true, mask: [".expiry"],
+    steps: async (p, base) => {
+      // in English, 4 moments, 60 people (30 answered, 30 not), the day sheet scrolled to its end: the title and
+      // the moment header stay on top of the rows, and no name or word is cut or left with a lone letter
+      const { id } = await call(base, "POST", "/api/polls", {
+        title: "Offsite", description: "", kind: "moment", precision: "quarter", parts: "maen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111100",
+      });
+      const long = ["Christopher", "Alexandrine", "Bartholomew", "Maximiliano", "Gwendolyne", "Christophorus", "Konstantinos", "Marie-Claire", "Marie-Anne", "Jean-Baptiste"];
+      for (let i = 0; i < 60; i++) {
+        const { id: pid } = await call(base, "POST", `/api/polls/${id}/people`, { name: i < long.length ? long[i] : `Person ${i + 1}` });
+        if (i < 30) await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1 + (i % 3), slots: [`2027-01-13:${"maen"[i % 4]}`, "2027-01-13:e"] });
+      }
+      await open(p, base, `/p/${id}`, { lang: "en" });
+      await click(p, '[data-tab="all"]');
+      await click(p, '.mode-all .day[data-date="2027-01-13"] .num');
+      await must(p, "!!document.querySelector('.sheet .day-grid') && document.querySelectorAll('.sheet .day-grid tbody tr').length === 60", "the 13 Jan sheet with 60 people did not open");
+      await p.evaluate("(() => { const s = document.querySelector('.sheet'); s.scrollTop = s.scrollHeight; return true; })()");
+      await sleep(200);
+      // the moment header sits right under the title; the title and each header cell are on top of the rows
+      await must(p, "(() => { const hb = document.querySelector('.sheet header').getBoundingClientRect().bottom; return [...document.querySelectorAll('.sheet .day-grid thead th:not(.corner)')].every((th) => Math.abs(th.getBoundingClientRect().top - hb) <= 1); })()", "the moment header is not right under the sheet title once scrolled");
+      await must(p, "(() => { const at = (x, y) => document.elementFromPoint(x, y); const h = document.querySelector('.sheet header'); const r = h.getBoundingClientRect(); const pts = [[r.left + 4, r.top + 6], [r.left + r.width / 3, r.bottom - 3], [r.left + r.width / 2, r.top + r.height / 2]]; return pts.every(([x, y]) => h.contains(at(x, y))) && [...document.querySelectorAll('.sheet .day-grid thead th:not(.corner)')].every((th) => { const b = th.getBoundingClientRect(); return th.contains(at(b.left + 2, b.top + 3)) && th.contains(at(b.left + b.width / 2, b.bottom - 6)); }); })()", "a row shows through the sheet title or the moment header once scrolled");
+      await must(p, "(() => { const th = document.querySelector('.sheet .day-grid thead th:not(.corner)'); const gap = parseFloat(getComputedStyle(th.closest('table')).borderSpacing); return / 0px 0px 0px (\\d+)px$/.test(getComputedStyle(th).boxShadow) && Number(getComputedStyle(th).boxShadow.match(/(\\d+)px$/)[1]) >= gap; })()", "the moment header leaves the table spacing open, so rows show through it");
+      // the rows that pass under the header are of people who did not answer (the ones that drew over the title)
+      await must(p, "[...document.querySelectorAll('.sheet .day-grid tbody tr')].slice(-30).every((r) => r.classList.contains('waiting'))", "the last 30 rows are not the people who did not answer");
+      await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name')].map((m) => m.textContent).join('|') === 'Morning|Afternoon|Evening|Night'", "the 4 moments are not named in English");
+      await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name, .sheet .day-grid tbody td, .sheet .day-grid tbody th')].every((c) => c.scrollWidth <= c.clientWidth)", "a moment name, a status or a name overflows its cell in English");
+      // a name of up to 11 letters is on one line; a hyphenated one breaks at its hyphen, never with a lone letter
+      const broken = "[...document.querySelectorAll('.sheet .day-grid tbody th, .sheet .day-grid .moment-name')].filter((th) => { const r = document.createRange(); r.selectNodeContents(th); const lines = Math.round(r.getBoundingClientRect().height / parseFloat(getComputedStyle(th).lineHeight)); return (th.matches('tbody th') && th.title !== th.textContent) || (lines > 1 && !/[-\\s]/.test(th.textContent)); }).map((th) => `${th.textContent} ${getComputedStyle(th).fontSize} ${th.clientWidth}px`).join(', ')";
+      if (!(await p.waitFor(`${broken} === ''`, 5000))) throw new Error(`a one-word name or moment name is broken inside the word (fitNames, #95): ${await p.evaluate(broken)}`);
+      // a compound name keeps the column's own size when each of its parts fits
+      await must(p, "(() => { const th = [...document.querySelectorAll('.sheet .day-grid tbody th')].find((x) => x.textContent === 'Marie-Anne'); return th && th.style.fontSize === ''; })()", "a name whose words all fit was made smaller");
     },
   },
 
@@ -1581,6 +1618,23 @@ export const CASES = [
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Ana } });
+      // a travel time that fails after the language button rebuilt the page: the rebuilt page, on the same
+      // poll, says so (before, nothing told the visitor), and shows the value the server kept
+      const kept = await p.evaluate("document.querySelector('select[name=travel]').value");
+      const off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.fulfillRequest", {
+        requestId: e.requestId, responseCode: 503, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from('{"error":"unavailable"}').toString("base64"),
+      }).catch(() => {}), 1500));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/people/*", requestStage: "Request" }] });
+      await p.evaluate(`(() => { const s = document.querySelector('select[name=travel]'); s.value = 'half'; s.dispatchEvent(new Event('change')); return true; })()`);
+      await click(p, "button.lang");
+      await must(p, "document.documentElement.lang === 'fr' && !!document.querySelector('select[name=travel]')", "the language button did not rebuild the poll in French");
+      await must(p, "/^Échec de l'enregistrement/.test(document.querySelector('#toast')?.textContent || '') && !document.querySelector('#toast').hidden", "a travel time that failed after the page was rebuilt says nothing", 5000);
+      await must(p, `document.querySelector('select[name=travel]').value === ${JSON.stringify(kept)}`, "after the failure, the travel time shown is not the one the server kept");
+      await p.send("Fetch.disable");
+      off();
+      await click(p, "button.lang");
+      await must(p, "document.documentElement.lang === 'en' && document.querySelector('#toast').hidden", "back in English, or the toast still shows", 6000);
       await p.evaluate(`(() => { const s = document.querySelector('select[name=travel]'); s.value = 'full'; s.dispatchEvent(new Event('change')); return true; })()`);
       const end = Date.now() + 5000;
       let travel;

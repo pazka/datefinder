@@ -70,6 +70,29 @@ function nowMs() {
   return typeof pinned === "string" ? Date.parse(`${pinned}T12:00:00Z`) : Date.now();
 }
 
+// In the day sheet, a name's longest word that is wider than its column is set smaller (down to 10 px) so it
+// stays whole: a browser without a hyphenation dictionary for the page's language breaks it anywhere, and
+// can leave one letter alone on the next line (#95). Measured with the page's own font, whatever it is.
+let measure;
+function fitNames(scope) {
+  // the people's names and the moment names ("Afternoon" in a wide font, #95)
+  for (const el of scope.querySelectorAll(".day-grid tbody th, .day-grid .moment-name")) {
+    el.style.fontSize = "";
+    const word = el.textContent.split(/[\s-]+/).reduce((a, w) => (w.length > a.length ? w : a), "");
+    if (word.length < 6) continue;
+    const cell = el.closest("th");
+    const box = getComputedStyle(cell);
+    const room = cell.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight);
+    const cs = getComputedStyle(el);
+    const size = parseFloat(cs.fontSize);
+    measure ||= document.createElement("canvas").getContext("2d");
+    measure.font = `${cs.fontWeight} ${size}px ${cs.fontFamily}`;
+    const wide = measure.measureText(word).width;
+    if (wide > room && room > 0) el.style.fontSize = `${Math.max(9, Math.floor((size * room * 10) / wide) / 10)}px`;
+  }
+}
+addEventListener("resize", () => fitNames(document));
+
 let toastTimer;
 function toast(msg, ms = 2600) {
   toastEl.textContent = msg;
@@ -534,9 +557,16 @@ function pollPage(id) {
     if (!P.gesture) render();
   };
   addEventListener("df-sent", sendDone);
+  // a travel time, a name, the settings or a removal written by a page of this poll that was left (the
+  // language button rebuilds the page) failed: said here, since this page shows the same poll
+  const writeFailed = (e) => {
+    if (!P.left && e.detail.poll === P.id) toast(t("saveFailed", { why: errorText(e.detail.error) }), 4000);
+  };
+  addEventListener("df-failed", writeFailed);
   cleanup = () => {
     P.left = true;
     removeEventListener("df-sent", sendDone);
+    removeEventListener("df-failed", writeFailed);
     stop();
   };
 
@@ -660,7 +690,9 @@ function pollPage(id) {
 
   /* ---- writes ---- */
 
-  async function send(fn) {
+  /** A write of this page. `relay`: if the page was left meanwhile, its failure is said on the page now open
+   *  on the same poll, if any (a paint send passes false: its failure goes to the page of its draft). */
+  async function send(fn, relay = true) {
     P.inflight++;
     try {
       const r = await fn();
@@ -670,7 +702,8 @@ function pollPage(id) {
       }
       return r;
     } catch (e) {
-      if (!P.left) toast(t("saveFailed", { why: errorText(e) }), 4000); // a page that was left says nothing on the next one
+      if (!P.left) toast(t("saveFailed", { why: errorText(e) }), 4000);
+      else if (relay) dispatchEvent(new CustomEvent("df-failed", { detail: { poll: P.id, error: e } })); // never on another poll
       P.pending = true;
       throw e;
     } finally {
@@ -716,7 +749,7 @@ function pollPage(id) {
       for (const [status, list] of byStatus) {
         for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
           const chunk = list.slice(i, i + LIMITS.strokeSlots);
-          await send(() => api.paint(P.id, me.id, { status, slots: chunk }));
+          await send(() => api.paint(P.id, me.id, { status, slots: chunk }), false);
           // what was sent is now on the server: it leaves the draft, unless painted again meanwhile
           for (const k of chunk) {
             if (status === BLANK) me.answers.delete(k);
@@ -917,7 +950,7 @@ function pollPage(id) {
           h("span", { class: "free", text: t("freeCount", { n: free }) }));
       }));
     const rows = P.people.map((person) => {
-      const name = h("th", { scope: "row", title: person.name, text: person.name }); // a long name wraps, never cut
+      const name = h("th", { scope: "row", title: person.name, text: person.name }); // a long name wraps, never cut (fitNames)
       if (!hasAnswered(person)) {
         return h("tr", { class: `waiting ${person.id === P.me ? "me" : ""}` }, name, h("td", { colspan: String(keys.length), class: "not-yet", text: t("waiting") }));
       }
@@ -1376,6 +1409,7 @@ function pollPage(id) {
         h("main", { class: `page poll tab-${P.tab} ${partsOf(P.s).length > 1 ? "with-moment" : ""} ${P.tab === "me" && mePerson() && (P.draft.size || P.sent || !hasAnswered(mePerson())) ? "with-hint" : ""}` }, fresh ? h("p", { class: "fresh", text: t("deleteWarn") }) : null, content),
         P.tab === "me" && mePerson() ? brushBar() : null,
         sheetView());
+      fitNames(root);
     }
     document.documentElement.dataset.state = "ready";
     document.documentElement.dataset.tab = P.tab;

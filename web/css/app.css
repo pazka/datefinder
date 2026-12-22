@@ -304,8 +304,9 @@ tr.me .who-btn { background: var(--hero); color: #fff; }
 
 /* ---------- sheet ---------- */
 .sheet-wrap { position: fixed; inset: 0; background: rgba(10, 8, 30, .45); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
-.sheet { background: var(--paper); color: var(--ink); width: min(640px, 100%); max-height: 80vh; overflow: auto; padding: 0 18px 22px; border-top: 8px solid var(--hero); }
-.sheet header { display: flex; justify-content: space-between; align-items: center; padding: 14px 0 10px; position: sticky; top: 0; background: var(--paper); z-index: 3; }
+.sheet { --sheet-head: 64px; background: var(--paper); color: var(--ink); width: min(640px, 100%); max-height: 80vh; overflow: auto; padding: 0 18px 22px; border-top: 8px solid var(--hero); }
+@media (max-width: 480px) { .sheet { padding: 0 12px 22px; } } /* on a phone, room for an 11-letter name beside 4 moments */
+.sheet header { display: flex; justify-content: space-between; align-items: center; padding: 14px 0 10px; position: sticky; top: 0; background: var(--paper); z-index: 3; box-sizing: border-box; min-height: var(--sheet-head); }
 .sheet h3 { font-size: 20px; font-weight: 900; }
 .sheet h4 { font-size: 14px; text-transform: uppercase; margin: 10px 0 4px; }
 .x { border: 0; background: var(--paper-2); width: 40px; height: 40px; font-size: 22px; font-weight: 900; }
@@ -313,10 +314,12 @@ tr.me .who-btn { background: var(--hero); color: #fff; }
 .who-line { margin: 6px 0; overflow-wrap: anywhere; }
 .day-grid { width: 100%; border-collapse: separate; border-spacing: 3px; table-layout: fixed; }
 .day-grid th, .day-grid td { padding: 0; }
-.day-grid thead th { vertical-align: bottom; text-align: left; padding-bottom: 4px; position: sticky; top: 64px; background: var(--paper); z-index: 2; }
+/* sticky right under the sheet title; the shadow fills the table's 3 px spacing so no row shows through it */
+.day-grid thead th { vertical-align: bottom; text-align: left; padding-bottom: 4px; position: sticky; top: var(--sheet-head); background: var(--paper); box-shadow: 0 0 0 3px var(--paper); z-index: 2; }
 .day-grid .corner { width: 28%; }
-.day-grid.parts-4 .corner { width: 25%; }
-.day-grid.parts-4 .moment-name { font-size: 12px; }
+.day-grid.parts-4 .corner { width: 26%; }
+.day-grid.parts-4 .moment-name { font-size: 11.5px; }
+.day-grid.parts-4 tbody th { font-size: 13px; }
 .day-grid .moment-name { display: block; font-size: 13px; font-weight: 900; hyphens: auto; overflow-wrap: break-word; }
 .day-grid .heat-bar { display: block; height: 8px; margin: 4px 0 3px; }
 .day-grid .free { display: block; font-size: 12px; font-weight: 700; color: var(--ink-soft); }
