@@ -36,7 +36,7 @@ test("a write with no answer gives up after the time limit, as a network failure
   let settled = false;
   pending.catch(() => {}).finally(() => { settled = true; });
   t.mock.timers.tick(WRITE_TIMEOUT_MS - 1);
-  await Promise.resolve();
+  await new Promise((r) => setImmediate(r)); // every pending promise has run by then
   assert.equal(settled, false, "the write gave up before the time limit");
   t.mock.timers.tick(1);
   await assert.rejects(pending, (e) => e instanceof ApiError && e.status === 0 && e.code === "network");

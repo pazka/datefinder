@@ -111,14 +111,17 @@ async function click(p, selector) {
     // with #validate enabled under the finger and nothing redrawn). On a button or a link, and only when
     // the page received no click event whatever, the tap is made once more and the log says so. A click
     // that arrives and does nothing still fails the case, and so does a second tap with no click.
-    const button = await p.evaluate(`!!document.querySelector(${JSON.stringify(selector)})?.closest("button, a")`);
+    // Never on a target that is off when touched: a real finger does nothing there, and the case must see that.
+    const sel = JSON.stringify(selector);
+    const retryable = () => p.evaluate(`(() => { const b = document.querySelector(${sel})?.closest("button, a"); return !!b && !b.disabled && b.getAttribute("aria-disabled") !== "true"; })()`);
     for (let attempt = 1; ; attempt++) {
-      await p.evaluate("(() => { if (!window.__clickSpy) { window.__clickSpy = true; document.addEventListener('click', () => window.__clicks++, true); } window.__clicks = 0; return true; })()");
+      const canRetry = attempt === 1 && (await retryable());
+      await p.evaluate("(() => { if (!window.__clickSpy) { window.__clickSpy = true; for (const t of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click']) document.addEventListener(t, () => window.__seen.push(t), true); } window.__seen = []; return true; })()");
       await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await sleep(60);
       await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      if (!button || attempt === 2 || (await p.waitFor("window.__clicks > 0", 400))) break;
-      console.log(`  note: the tap on ${selector} gave no click event at all (touch emulation); tapped once more`);
+      if (!canRetry || (await p.waitFor("window.__seen.includes('click')", 400))) break;
+      console.log(`  note: the tap on ${selector} gave no click event at all (touch emulation; the page got: ${(await p.evaluate("window.__seen.join(' ')")) || "nothing"}); tapped once more`);
     }
   } else {
     await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
