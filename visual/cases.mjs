@@ -107,7 +107,9 @@ async function centre(p, selector, part = 0.5) {
 async function click(p, selector) {
   const [x, y] = await centre(p, selector);
   if (await isPhone(p)) {
+    // a finger stays down a moment: a touch that lasts no time at all was seen (twice in CI) to give no click
     await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await sleep(60);
     await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   } else {
     await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
