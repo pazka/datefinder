@@ -142,6 +142,9 @@ function brandBar() {
 /* ---------- router ---------- */
 
 let cleanup = () => {};
+/** The answers on their way, per "<poll>.<person>": shared by the pages of this tab, so the page that
+ *  replaces one with a send in flight compares its paints with what is being sent (BRIEF D11). */
+const flights = new Map();
 
 function navigate(path) {
   history.pushState(null, "", path);
@@ -502,14 +505,25 @@ function windowLabel(s, w) {
 function pollPage(id) {
   const P = {
     id, data: null, s: null, slots: [], people: [], me: local.get(`me.${id}`), tab: "me", brush: YES,
-    part: null, draft: new Map(), draftFor: undefined, flight: null, sending: false, sent: false, inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
+    part: null, draft: new Map(), draftFor: undefined, sending: false, sent: false, inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
     heard: 0, pressing: false, left: false,
     renaming: false, editing: false, version: 0, notFound: false, editErrors: {},
   };
   let stop = () => {};
   // once the page is left (another page is drawn), an answer that comes late draws nothing
+  // a send of a page left before its answer gives back what it did not deliver (BRIEF D11)
+  const takeBack = (e) => {
+    if (P.left || e.detail.key !== `${P.id}.${P.me}`) return;
+    for (const [k, v] of e.detail.entries) if (!P.draft.has(k)) P.draft.set(k, v);
+    pruneDraft();
+    saveDraft();
+    P.sent = false;
+    if (!P.gesture) render();
+  };
+  addEventListener("df-draft", takeBack);
   cleanup = () => {
     P.left = true;
+    removeEventListener("df-draft", takeBack);
     stop();
   };
 
@@ -547,7 +561,8 @@ function pollPage(id) {
   /** What the server has, or is being sent, for me on slot `k`: a paint during a send compares
    *  with what is on its way, so painting a day back to its old status is still a change. */
   const sentStatus = (k) => {
-    if (P.flight && P.flight.pid === P.me && P.flight.map.has(k)) return P.flight.map.get(k);
+    const flight = flights.get(`${P.id}.${P.me}`);
+    if (flight && flight.has(k)) return flight.get(k);
     return mePerson()?.answers.get(k) || BLANK;
   };
   /** What I see on slot `k` while filling: my draft over what was sent. */
@@ -597,6 +612,7 @@ function pollPage(id) {
     }
     try {
       const view = await api.get(P.id);
+      if (P.left) return; // left while it loaded: nothing of this poll shows on the next page
       if (!first && busy()) {
         P.pending = true;
         return;
@@ -662,10 +678,15 @@ function pollPage(id) {
     if (!me || !P.draft.size || P.sending) return;
     P.sending = true;
     P.inflight++; // no reload between the requests
-    P.flight = { pid: me.id, map: new Map(P.draft) };
+    const key = `${P.id}.${me.id}`;
+    const flight = new Map(P.draft);
+    flights.set(key, flight);
     render();
+    // the draft this send belongs to is in this page only while the page is open and the person picked;
+    // otherwise it is in the browser, written by the page that shows it now
+    const mine = () => !P.left && P.me === me.id;
     const byStatus = new Map();
-    for (const [k, v] of P.draft) {
+    for (const [k, v] of flight) {
       if (!byStatus.has(v)) byStatus.set(v, []);
       byStatus.get(v).push(k);
     }
@@ -674,38 +695,42 @@ function pollPage(id) {
         for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
           const chunk = list.slice(i, i + LIMITS.strokeSlots);
           await send(() => api.paint(P.id, me.id, { status, slots: chunk }));
-          // what was sent is now on the server; a day painted again meanwhile, or the draft of
-          // another person picked meanwhile on this device, stays as it is
-          const mine = P.me === me.id;
+          // what was sent is now on the server; a day painted again meanwhile stays as it is
           for (const k of chunk) {
             if (status === BLANK) me.answers.delete(k);
             else me.answers.set(k, status);
-            P.flight.map.delete(k);
-            if (mine && P.draft.get(k) === status) P.draft.delete(k);
+            flight.delete(k);
+            if (mine() && P.draft.get(k) === status) P.draft.delete(k);
           }
-          if (mine) saveDraft();
+          if (mine()) saveDraft();
         }
       }
-      if (P.me === me.id) {
+      if (mine()) {
         P.sent = !P.draft.size;
         toast(t("sentToast"));
       }
     } catch {
-      // the toast says why; what was not answered goes back into the draft, unless painted again
-      const key = `draft.${P.id}.${me.id}`;
-      const mine = P.me === me.id;
-      const stored = mine ? null : local.get(key, null);
-      const kept = new Map(mine ? P.draft : (Array.isArray(stored) ? stored : [])
-        .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
-      for (const [k, v] of P.flight.map) if (!kept.has(k)) kept.set(k, v);
-      if (mine) P.draft = kept;
-      else local.set(key, kept.size ? [...kept] : null);
+      // the toast says why; what was not delivered goes back into the draft, unless painted again
+      // (compared with what the server has: the send is over)
+      if (flights.get(key) === flight) flights.delete(key);
+      if (mine()) {
+        for (const [k, v] of flight) if (!P.draft.has(k)) P.draft.set(k, v);
+      } else {
+        const stored = local.get(`draft.${key}`, null);
+        const kept = new Map((Array.isArray(stored) ? stored : [])
+          .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
+        for (const [k, v] of flight) if (!kept.has(k)) kept.set(k, v);
+        local.set(`draft.${key}`, kept.size ? [...kept] : null);
+        // the page that shows this draft now (this poll opened again) takes the days back too
+        dispatchEvent(new CustomEvent("df-draft", { detail: { key, entries: [...flight] } }));
+      }
     }
-    P.flight = null;
-    if (P.me !== null && pruneDraft()) saveDraft();
-    else if (P.me === me.id) saveDraft();
+    if (flights.get(key) === flight) flights.delete(key);
     P.sending = false;
     P.inflight--;
+    if (P.left) return;
+    if (P.me !== null && pruneDraft()) saveDraft();
+    else if (P.me === me.id) saveDraft();
     // a change heard while sending is ours unless it is newer than what the server answered us
     if (P.heard > P.version) P.pending = true;
     P.heard = 0;

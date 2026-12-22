@@ -743,7 +743,7 @@ export const CASES = [
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
       // the days Ana paints below start blank for her, whatever the seed drew
-      await call(base, "POST", `/api/polls/${id}/people/${pids.Ana}/paint`, { status: 0, slots: ["2027-01-20", "2027-01-22", "2027-01-23", "2027-01-24", "2027-01-26", "2027-01-27", "2027-01-28", "2027-03-25"] });
+      await call(base, "POST", `/api/polls/${id}/people/${pids.Ana}/paint`, { status: 0, slots: ["2027-01-15", "2027-01-16", "2027-01-17", "2027-01-20", "2027-01-22", "2027-01-23", "2027-01-24", "2027-01-26", "2027-01-27", "2027-01-28", "2027-03-25"] });
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
       // what this browser keeps for a person's draft, as "date=status" sorted; waits for `want`
       const storedIs = (pid, want, what) => must(p, `JSON.stringify(JSON.parse(localStorage.getItem("df.draft.${id}.${pid}") || "[]").map((e) => e.join("=")).sort()) === ${JSON.stringify(JSON.stringify(want))}`, what, 3000);
@@ -887,6 +887,69 @@ export const CASES = [
       off();
       await p.evaluate(`history.pushState(null, "", "/p/${id}"); dispatchEvent(new PopStateEvent("popstate"))`);
       await must(p, `document.querySelector('.mebar strong')?.textContent === 'Ana' && !document.querySelector('.fill-hint.draft') && document.querySelector('.day[data-date="2027-01-28"] .disc').classList.contains('s2')`, "back on the poll, the day sent while away is not shown as sent");
+      // 10. left and opened again during a send: a day painted on the new page stays in the browser, and
+      // the answer of the old page says nothing on it
+      const leaveAndBack = async () => {
+        await click(p, ".brand");
+        await must(p, "document.documentElement.dataset.view === 'home'", "the logo did not lead home");
+        await p.evaluate("history.back()");
+        await must(p, "document.documentElement.dataset.view === 'poll' && document.querySelector('.mebar strong')?.textContent === 'Ana' && !!document.querySelector('.brushbar')", "Back did not open the poll again");
+      };
+      let releasedB;
+      const answeredB = new Promise((ok) => (releasedB = ok));
+      off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}).then(releasedB), 2500));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
+      await pick(p, 2);
+      await press(p, day("2027-01-15"), 60);
+      await click(p, "#validate");
+      await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await leaveAndBack();
+      await p.evaluate("document.querySelector('#toast').textContent = ''");
+      await pick(p, 1);
+      await press(p, day("2027-01-16"), 60);
+      await answeredB;
+      await sleep(800);
+      await storedIs(pids.Ana, ["2027-01-16=1"], "the answer of the page that was left overwrote the draft of the page open now");
+      await must(p, `${draftLine} === '1 date not sent yet' && document.querySelector('.day[data-date="2027-01-15"] .disc').classList.contains('s2')`, "the new page does not show the day sent and the day not sent yet");
+      await must(p, "!/Sent/.test(document.querySelector('#toast').textContent)", "the page that was left said Sent on the page open now", 300);
+      await p.send("Fetch.disable");
+      off();
+      await sendDraft(p);
+      await serverHas(base, id, "Ana", { "2027-01-15": 2, "2027-01-16": 1 }, "the days were not sent");
+      // 11. the same, and the send fails after the day was re-tapped with what was being sent: the page
+      // open now takes the day back
+      off = await failLate();
+      await pick(p, 2);
+      await press(p, day("2027-01-17"), 60);
+      await click(p, "#validate");
+      await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await press(p, day("2027-01-17"), 60);
+      await leaveAndBack();
+      await must(p, `!document.querySelector('.fill-hint.draft') && document.querySelector('.day[data-date="2027-01-17"] .disc').classList.contains('s2')`, "the new page does not compare with the day being sent", 1500);
+      await must(p, `/Could not save/.test(document.querySelector('#toast')?.textContent || '') && ${draftLine} === '1 date not sent yet'`, "the day a send of the page that was left did not deliver is not back in the draft");
+      await storedIs(pids.Ana, ["2027-01-17=2"], "the browser lost the day that was not sent");
+      await p.send("Fetch.disable");
+      off();
+      await sendDraft(p);
+      await serverHas(base, id, "Ana", { "2027-01-17": 2 }, "the day was not sent again");
+      // 12. left before the poll came: no live channel stays open, nothing of the poll shows on home
+      await p.evaluate("(() => { const ES = window.EventSource; window.__es = []; window.EventSource = class extends ES { constructor(...a) { super(...a); window.__es.push(this); } }; })()");
+      let releasedC;
+      const answeredC = new Promise((ok) => (releasedC = ok));
+      off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}).then(releasedC), 1500));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: `*/api/polls/${id}`, requestStage: "Response" }] });
+      await click(p, ".brand");
+      await p.evaluate(`history.pushState(null, "", "/p/${id}"); dispatchEvent(new PopStateEvent("popstate"))`);
+      await sleep(200); // the poll is on its way (its answer is held): the page draws nothing yet
+      await p.evaluate(`history.pushState(null, "", "/"); dispatchEvent(new PopStateEvent("popstate"))`);
+      await answeredC;
+      await sleep(800);
+      const leftState = await p.evaluate("JSON.stringify({ view: document.documentElement.dataset.view, title: document.title, es: window.__es.map((e) => e.readyState) })");
+      assert(leftState === JSON.stringify({ view: "home", title: "datefinder", es: [] }), `a poll left before it came opened its live channel or named itself on home: ${leftState}`);
+      await p.send("Fetch.disable");
+      off();
+      await p.evaluate(`history.pushState(null, "", "/p/${id}"); dispatchEvent(new PopStateEvent("popstate"))`);
+      await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && !document.querySelector('.fill-hint.draft')", "the poll did not open again");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
