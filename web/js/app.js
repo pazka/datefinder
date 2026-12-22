@@ -924,7 +924,9 @@ function pollPage(id) {
       return h("tr", { class: person.id === P.me ? "me" : "" }, name,
         keys.map((k) => {
           const st = shown(person.answers.get(k));
-          return st === BLANK ? h("td", { class: "cant", text: t("impossible") }) : h("td", { class: `s${st}`, text: t(STATUS_NAMES[st]) });
+          // a short word in the cell (it has to fit 4 moments at 390 px), the full one for the eye and the ear
+          const full = t(STATUS_NAMES[st === BLANK ? NO : st]);
+          return h("td", { class: st === BLANK ? "cant" : `s${st}`, title: full, "aria-label": full, text: t(`cell${st === BLANK ? NO : st}`) });
         }));
     });
     return h("div", { class: "day-grid-wrap" }, h("table", { class: `day-grid parts-${parts.length}` }, h("thead", {}, head), h("tbody", {}, rows)));
@@ -933,6 +935,10 @@ function pollPage(id) {
   function sheetView() {
     if (!P.sheet) return null;
     const { kind, data } = P.sheet;
+    if (kind === "day" && !daysOf(P.s).includes(data.date)) {
+      P.sheet = null; // a live edit took this day out of the poll: the sheet goes, the page behind it is drawn
+      return null;
+    }
     let title = "";
     let body = [];
     if (kind === "day" && partsOf(P.s).length > 1) {
