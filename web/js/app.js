@@ -70,6 +70,26 @@ function nowMs() {
   return typeof pinned === "string" ? Date.parse(`${pinned}T12:00:00Z`) : Date.now();
 }
 
+// In the day sheet, a name's longest word that is wider than its column is set smaller (down to 10 px) so it
+// stays whole: a browser without a hyphenation dictionary for the page's language breaks it anywhere, and
+// can leave one letter alone on the next line (#95). Measured with the page's own font, whatever it is.
+let measure;
+function fitNames(scope) {
+  for (const th of scope.querySelectorAll(".day-grid tbody th")) {
+    th.style.fontSize = "";
+    const word = th.textContent.split(/[\s-]+/).reduce((a, w) => (w.length > a.length ? w : a), "");
+    if (word.length < 6) continue;
+    const cs = getComputedStyle(th);
+    const room = th.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const size = parseFloat(cs.fontSize);
+    measure ||= document.createElement("canvas").getContext("2d");
+    measure.font = `${cs.fontWeight} ${size}px ${cs.fontFamily}`;
+    const wide = measure.measureText(word).width;
+    if (wide > room && room > 0) th.style.fontSize = `${Math.max(10, Math.floor((size * room * 10) / wide) / 10)}px`;
+  }
+}
+addEventListener("resize", () => fitNames(document));
+
 let toastTimer;
 function toast(msg, ms = 2600) {
   toastEl.textContent = msg;
@@ -927,8 +947,7 @@ function pollPage(id) {
           h("span", { class: "free", text: t("freeCount", { n: free }) }));
       }));
     const rows = P.people.map((person) => {
-      const long = Math.max(...person.name.split(/[\s-]+/).map((w) => w.length)) > 9;
-      const name = h("th", { scope: "row", class: long ? "long" : null, title: person.name, text: person.name }); // a long name wraps, never cut
+      const name = h("th", { scope: "row", title: person.name, text: person.name }); // a long name wraps, never cut (fitNames)
       if (!hasAnswered(person)) {
         return h("tr", { class: `waiting ${person.id === P.me ? "me" : ""}` }, name, h("td", { colspan: String(keys.length), class: "not-yet", text: t("waiting") }));
       }
@@ -1387,6 +1406,7 @@ function pollPage(id) {
         h("main", { class: `page poll tab-${P.tab} ${partsOf(P.s).length > 1 ? "with-moment" : ""} ${P.tab === "me" && mePerson() && (P.draft.size || P.sent || !hasAnswered(mePerson())) ? "with-hint" : ""}` }, fresh ? h("p", { class: "fresh", text: t("deleteWarn") }) : null, content),
         P.tab === "me" && mePerson() ? brushBar() : null,
         sheetView());
+      fitNames(root);
     }
     document.documentElement.dataset.state = "ready";
     document.documentElement.dataset.tab = P.tab;

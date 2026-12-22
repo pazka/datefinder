@@ -1473,7 +1473,7 @@ export const CASES = [
       const { id } = await call(base, "POST", "/api/polls", {
         title: "Offsite", description: "", kind: "moment", precision: "quarter", parts: "maen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111100",
       });
-      const long = ["Christopher", "Alexandrine", "Bartholomew", "Maximiliano", "Gwendolyne", "Marie-Claire", "Marie-Anne", "Jean-Baptiste"];
+      const long = ["Christopher", "Alexandrine", "Bartholomew", "Maximiliano", "Gwendolyne", "Christophorus", "Konstantinos", "Marie-Claire", "Marie-Anne", "Jean-Baptiste"];
       for (let i = 0; i < 60; i++) {
         const { id: pid } = await call(base, "POST", `/api/polls/${id}/people`, { name: i < long.length ? long[i] : `Person ${i + 1}` });
         if (i < 30) await call(base, "POST", `/api/polls/${id}/people/${pid}/paint`, { status: 1 + (i % 3), slots: [`2027-01-13:${"maen"[i % 4]}`, "2027-01-13:e"] });
@@ -1493,7 +1493,10 @@ export const CASES = [
       await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name')].map((m) => m.textContent).join('|') === 'Morning|Afternoon|Evening|Night'", "the 4 moments are not named in English");
       await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name, .sheet .day-grid tbody td, .sheet .day-grid tbody th')].every((c) => c.scrollWidth <= c.clientWidth)", "a moment name, a status or a name overflows its cell in English");
       // a name of up to 11 letters is on one line; a hyphenated one breaks at its hyphen, never with a lone letter
-      await must(p, "[...document.querySelectorAll('.sheet .day-grid tbody th')].every((th) => { const r = document.createRange(); r.selectNodeContents(th); const lines = Math.round(r.getBoundingClientRect().height / parseFloat(getComputedStyle(th).lineHeight)); const word = Math.max(...th.textContent.split(/[\\s-]+/).map((w) => w.length)); return th.title === th.textContent && (word > 11 || lines === 1 || /[-\\s]/.test(th.textContent)); })", "a name of 11 letters or fewer is broken inside the word");
+      const broken = "[...document.querySelectorAll('.sheet .day-grid tbody th')].filter((th) => { const r = document.createRange(); r.selectNodeContents(th); const lines = Math.round(r.getBoundingClientRect().height / parseFloat(getComputedStyle(th).lineHeight)); return th.title !== th.textContent || (lines > 1 && !/[-\\s]/.test(th.textContent)); }).map((th) => `${th.textContent} ${getComputedStyle(th).fontSize} ${th.clientWidth}px`).join(', ')";
+      if (!(await p.waitFor(`${broken} === ''`, 5000))) throw new Error(`a one-word name is broken inside the word (fitNames, #95): ${await p.evaluate(broken)}`);
+      // a compound name keeps the column's own size when each of its parts fits
+      await must(p, "(() => { const th = [...document.querySelectorAll('.sheet .day-grid tbody th')].find((x) => x.textContent === 'Marie-Anne'); return th && th.style.fontSize === ''; })()", "a name whose words all fit was made smaller");
     },
   },
 

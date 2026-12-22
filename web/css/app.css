@@ -320,7 +320,6 @@ tr.me .who-btn { background: var(--hero); color: #fff; }
 .day-grid.parts-4 .corner { width: 26%; }
 .day-grid.parts-4 .moment-name { font-size: 11.5px; }
 .day-grid.parts-4 tbody th { font-size: 13px; }
-.day-grid tbody th.long { font-size: 12px; } /* a long one-word name fits whole rather than leaving a letter alone */
 .day-grid .moment-name { display: block; font-size: 13px; font-weight: 900; hyphens: auto; overflow-wrap: break-word; }
 .day-grid .heat-bar { display: block; height: 8px; margin: 4px 0 3px; }
 .day-grid .free { display: block; font-size: 12px; font-weight: 700; color: var(--ink-soft); }
