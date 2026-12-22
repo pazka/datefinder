@@ -745,7 +745,7 @@ export const CASES = [
     steps: async (p, base) => {
       const { id, pids } = await seedTrip(base);
       // the days Ana paints below start blank for her, whatever the seed drew
-      await call(base, "POST", `/api/polls/${id}/people/${pids.Ana}/paint`, { status: 0, slots: ["2027-01-15", "2027-01-16", "2027-01-17", "2027-01-20", "2027-01-22", "2027-01-23", "2027-01-24", "2027-01-26", "2027-01-27", "2027-01-28", "2027-01-29", "2027-01-30", "2027-01-31", "2027-02-01", "2027-03-25"] });
+      await call(base, "POST", `/api/polls/${id}/people/${pids.Ana}/paint`, { status: 0, slots: ["2027-01-15", "2027-01-16", "2027-01-17", "2027-01-20", "2027-01-22", "2027-01-23", "2027-01-24", "2027-01-26", "2027-01-27", "2027-01-28", "2027-01-29", "2027-01-30", "2027-01-31", "2027-02-01", "2027-02-02", "2027-03-25"] });
       await open(p, base, `/p/${id}`, { me: { id, pid: pids.Farid } });
       // what this browser keeps for a person's draft, as "date=status" sorted; waits for `want`
       const storedIs = (pid, want, what) => must(p, `JSON.stringify(JSON.parse(localStorage.getItem("df.draft.${id}.${pid}") || "[]").map((e) => e.join("=")).sort()) === ${JSON.stringify(JSON.stringify(want))}`, what, 3000);
@@ -870,26 +870,33 @@ export const CASES = [
       await must(p, `document.querySelector('.mebar strong')?.textContent === 'Ana' && ${draftLine} === '1 date not sent yet'`, "Ana's draft does not show the day that was not sent");
       await sendDraft(p);
       await serverHas(base, id, "Ana", { "2027-01-26": 2 }, "Ana's day was not sent again");
-      // 9. the page is left while a send is on its way: its answer draws nothing over the new page
+      // 9. the page is left while a send is on its way: its answer draws nothing over the new page, a day
+      // it delivered leaves the browser, a day painted again with something else during it stays there
       let released;
       const answered = new Promise((ok) => (released = ok));
       off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}).then(released), 2500));
       await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
       await pick(p, 2);
       await press(p, day("2027-01-28"), 60);
+      await press(p, day("2027-02-02"), 60);
       await click(p, "#validate");
       await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await pick(p, 3);
+      await press(p, day("2027-02-02"), 60);
+      await storedIs(pids.Ana, ["2027-01-28=2", "2027-02-02=3"], "the day painted again during the send is not in the browser");
       await click(p, ".brand");
       await must(p, "document.documentElement.dataset.view === 'home' && location.pathname === '/' && !document.querySelector('.brushbar')", "the logo did not lead home");
-      await serverHas(base, id, "Ana", { "2027-01-28": 2 }, "the send did not arrive after the page was left");
+      await serverHas(base, id, "Ana", { "2027-01-28": 2, "2027-02-02": 2 }, "the send did not arrive after the page was left");
       await answered; // the held answer reaches the page that was left
-      await storedIs(pids.Ana, [], "a day delivered by the page that was left stays in the browser as not sent");
+      await storedIs(pids.Ana, ["2027-02-02=3"], "the browser after the send of a page left: a delivered day stays as not sent, or a day painted again during it is lost");
       await sleep(800);
       await must(p, "document.documentElement.dataset.view === 'home' && !document.querySelector('.brushbar') && !document.querySelector('.calendar, .day')", "the answer of a send drew the poll over the home page", 500);
       await p.send("Fetch.disable");
       off();
       await p.evaluate(`history.pushState(null, "", "/p/${id}"); dispatchEvent(new PopStateEvent("popstate"))`);
-      await must(p, `document.querySelector('.mebar strong')?.textContent === 'Ana' && !document.querySelector('.fill-hint.draft') && document.querySelector('.day[data-date="2027-01-28"] .disc').classList.contains('s2')`, "back on the poll, the day sent while away is not shown as sent");
+      await must(p, `document.querySelector('.mebar strong')?.textContent === 'Ana' && ${draftLine} === '1 date not sent yet' && document.querySelector('.day[data-date="2027-01-28"] .disc').classList.contains('s2') && document.querySelector('.day[data-date="2027-02-02"] .disc').classList.contains('s3')`, "back on the poll, the day sent while away is not shown as sent, or the day painted again is not in the draft");
+      await sendDraft(p);
+      await serverHas(base, id, "Ana", { "2027-02-02": 3 }, "the day painted again during the send was not sent");
       // 10. left and opened again during a send: a day painted on the new page stays in the browser, and
       // the answer of the old page says nothing on it
       const leaveAndBack = async () => {
