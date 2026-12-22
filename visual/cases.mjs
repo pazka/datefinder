@@ -1418,7 +1418,7 @@ export const CASES = [
         title: "Dîner d'équipe", description: "", kind: "moment", precision: "quarter", parts: "aen", start: "2027-01-04", end: "2027-01-31", weekdays: "1111100",
       });
       const people = {};
-      for (const name of ["Ana", "Bastien", "Chloé", "Farid"]) people[name] = (await call(base, "POST", `/api/polls/${id}/people`, { name })).id;
+      for (const name of ["Ana", "Bastien", "Chloé", "Farid", "Marie-Claire", "Marie-Anne", "Jean-Baptiste"]) people[name] = (await call(base, "POST", `/api/polls/${id}/people`, { name })).id;
       const paint = (name, status, slots) => call(base, "POST", `/api/polls/${id}/people/${people[name]}/paint`, { status, slots });
       await paint("Ana", 1, ["2027-01-13:a", "2027-01-13:e"]);
       await paint("Ana", 2, ["2027-01-13:n"]);
@@ -1432,7 +1432,7 @@ export const CASES = [
       const want = {
         title: "mer. 13 janv.",
         head: ["Après-midi/1 dispo", "Soirée/3 dispo", "Nuit/0 dispo"],
-        rows: ["Ana|Dispo|Dispo|Peut-être", "Bastien|Si besoin|Dispo|Non", "Chloé|Non|Dispo|Non", "Farid|Pas encore répondu"],
+        rows: ["Ana|Dispo|Dispo|Peut-être", "Bastien|Si besoin|Dispo|Non", "Chloé|Non|Dispo|Non", "Farid|Pas encore répondu", "Marie-Claire|Pas encore répondu", "Marie-Anne|Pas encore répondu", "Jean-Baptiste|Pas encore répondu"],
       };
       // the day shown is taken out of the poll by a live edit: the sheet goes and the page behind it follows
       await click(p, '.mode-all .day[data-date="2027-01-29"] .num');
@@ -1456,7 +1456,9 @@ export const CASES = [
       // the poll gets a morning while the sheet is open: 4 columns, and at 390 px no word is cut or broken
       await call(base, "PATCH", `/api/polls/${id}`, { parts: "maen" });
       await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name')].map((m) => m.textContent).join('|') === 'Matin|Après-midi|Soirée|Nuit'", "the open day did not follow the poll to 4 moments", 6000);
-      await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name, .sheet .day-grid tbody td')].every((c) => c.scrollWidth <= c.clientWidth)", "a moment name or a status overflows its cell");
+      await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name, .sheet .day-grid tbody td, .sheet .day-grid tbody th')].every((c) => c.scrollWidth <= c.clientWidth)", "a moment name, a status or a person's name overflows its cell");
+      // every name is read whole, on 2 lines if it must: Marie-Claire and Marie-Anne never look the same
+      await must(p, "[...document.querySelectorAll('.sheet .day-grid tbody th')].every((th) => { const r = document.createRange(); r.selectNodeContents(th); return r.getBoundingClientRect().width <= th.clientWidth + 0.5 && th.title === th.textContent; })", "a person's name is cut in the 4-moment day detail");
       await must(p, "(() => { const s = document.querySelector('.sheet'); return s.scrollWidth <= s.clientWidth; })()", "the 4-moment day detail is wider than the sheet");
     },
   },
