@@ -142,6 +142,9 @@ function brandBar() {
 /* ---------- router ---------- */
 
 let cleanup = () => {};
+/** The answers on their way, per "<poll>.<person>": shared by the pages of this tab, so the page that
+ *  replaces one with a send in flight compares its paints with what is being sent (BRIEF D11). */
+const flights = new Map();
 
 function navigate(path) {
   history.pushState(null, "", path);
@@ -502,12 +505,35 @@ function windowLabel(s, w) {
 function pollPage(id) {
   const P = {
     id, data: null, s: null, slots: [], people: [], me: local.get(`me.${id}`), tab: "me", brush: YES,
-    part: null, undo: [], inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
-    heard: 0, pressing: false,
+    part: null, draft: new Map(), draftFor: undefined, sending: false, sent: false, inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
+    heard: 0, pressing: false, left: false,
     renaming: false, editing: false, version: 0, notFound: false, editErrors: {},
   };
   let stop = () => {};
-  cleanup = () => stop();
+  // once the page is left (another page is drawn), an answer that comes late draws nothing
+  // a send of this tab for the person shown here, from a page left since or while another person was
+  // picked (BRIEF D11): what it delivered is shown at once (live updates may be off) and leaves the
+  // draft if it still holds it; once it is over, Send is back. A page still loading leaves the draft
+  // alone: it reads it from the browser, where that send kept it up to date.
+  const sendDone = (e) => {
+    if (P.left || e.detail.key !== `${P.id}.${P.me}`) return;
+    const me = mePerson();
+    if (P.data && P.draftFor === P.me && me) {
+      for (const [k, status] of e.detail.delivered) {
+        if (status === BLANK) me.answers.delete(k);
+        else me.answers.set(k, status);
+        if (P.draft.get(k) === status) P.draft.delete(k);
+      }
+      if (e.detail.delivered.length) saveDraft();
+    }
+    if (!P.gesture) render();
+  };
+  addEventListener("df-sent", sendDone);
+  cleanup = () => {
+    P.left = true;
+    removeEventListener("df-sent", sendDone);
+    stop();
+  };
 
   function apply(view) {
     P.data = view;
@@ -518,30 +544,85 @@ function pollPage(id) {
     const parts = partsOf(P.s);
     if (P.part && (parts.length < 2 || !parts.includes(P.part))) P.part = null; // the poll's moments changed
     if (P.me !== null && !P.people.some((p) => p.id === P.me)) setMe(null);
+    else if (P.draftFor !== P.me) loadDraft();
+    else if (pruneDraft()) saveDraft();
     rememberPoll(P.id, P.s.title);
     document.title = `${P.s.title} · datefinder`;
   }
 
   function setMe(pid) {
     P.me = pid;
-    P.undo = [];
     P.anchor = null;
+    P.sent = false;
     local.set(`me.${P.id}`, pid);
+    loadDraft();
   }
 
   const mePerson = () => P.people.find((p) => p.id === P.me) || null;
+  /** A send is on its way: this page's, or one of a page of this poll and person that was left. */
+  const sendingNow = () => P.sending || flights.has(`${P.id}.${P.me}`);
+
+  /* ---- my draft: what I painted and have not sent yet (owner, 2026-12-21) ----
+     Painting only changes the draft. It is kept in this browser (per poll and person), so leaving
+     the page keeps it; "Validate" sends it, "Cancel" drops it. Everyone else's answers, the recap
+     and the other tabs show what was sent. */
+
+  const draftKey = () => `draft.${P.id}.${P.me}`;
+  /** What the server has, or is being sent, for me on slot `k`: a paint during a send compares
+   *  with what is on its way, so painting a day back to its old status is still a change. */
+  /** What the server has for me on slot `k`. */
+  const sentStatus = (k) => mePerson()?.answers.get(k) || BLANK;
+  /** Slot `k` of mine is on its way to the server (a send of this tab, from this page or one left). */
+  const inFlight = (k) => !!flights.get(`${P.id}.${P.me}`)?.has(k);
+  const myStatus = (k) => (P.draft.has(k) ? P.draft.get(k) : sentStatus(k));
+  /** The number of days my draft changes. */
+  const draftDays = () => new Set([...P.draft.keys()].map((k) => k.split(":")[0])).size;
+
+  // A day stays in my draft (and in the browser) until the server has taken it: while it is on its
+  // way, whatever is painted on it is kept as it is, so a send that fails or never ends loses nothing.
+  function setDraft(k, status) {
+    if (!inFlight(k) && shown(status) === shown(sentStatus(k))) P.draft.delete(k); // back to what was sent (an old No is blank)
+    else P.draft.set(k, status);
+  }
+
+  /** Drops draft entries the poll no longer has, or that the server already holds. True if any. */
+  function pruneDraft() {
+    const valid = new Set(P.slots);
+    let changed = false;
+    for (const [k, v] of P.draft) {
+      if (!valid.has(k) || (!inFlight(k) && shown(v) === shown(sentStatus(k)))) {
+        P.draft.delete(k);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function saveDraft() {
+    if (P.me !== null) local.set(draftKey(), P.draft.size ? [...P.draft] : null);
+  }
+
+  function loadDraft() {
+    P.draftFor = P.me;
+    const saved = P.me === null ? null : local.get(draftKey(), null);
+    P.draft = new Map((Array.isArray(saved) ? saved : [])
+      .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
+    if (pruneDraft()) saveDraft();
+  }
 
   // The page is rebuilt on a reload: never while a finger or the mouse is down (the tap would lose
   // its button), during a stroke or while a save is on its way.
   const busy = () => P.gesture || P.inflight || P.pressing;
 
   async function load(first = false) {
+    if (P.left) return;
     if (!first && busy()) {
       P.pending = true;
       return;
     }
     try {
       const view = await api.get(P.id);
+      if (P.left) return; // left while it loaded: nothing of this poll shows on the next page
       if (!first && busy()) {
         P.pending = true;
         return;
@@ -555,7 +636,7 @@ function pollPage(id) {
       } else if (first) {
         P.notFound = true;
         render();
-      } else toast(t("offline"));
+      } else if (!P.left) toast(t("offline"));
     }
   }
 
@@ -592,52 +673,84 @@ function pollPage(id) {
     }
   }
 
-  /** Paints `slots` with `status` for me, locally at once, then on the server (chunks of 600). */
-  function paintSlots(slots, status, { record = true, body } = {}) {
-    const me = mePerson();
-    if (!me || !slots.length) return;
-    const before = new Map();
-    for (const k of slots) {
-      const old = me.answers.get(k) || BLANK;
-      if (old === status) continue;
-      before.set(k, old);
-      if (status === BLANK) me.answers.delete(k);
-      else me.answers.set(k, status);
-    }
-    if (!before.size) return;
-    if (record) P.undo.push(before);
-    if (P.undo.length > 50) P.undo.shift();
+  /** Paints `slots` with `status` in my draft. */
+  function paintSlots(slots, status) {
+    if (!mePerson() || !slots.length) return;
+    for (const k of slots) setDraft(k, status);
+    P.sent = false;
+    saveDraft();
     render();
-    if (body) {
-      send(() => api.paint(P.id, me.id, { status, ...body })).catch(() => {});
-      return;
-    }
-    const list = [...before.keys()];
-    for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
-      const chunk = list.slice(i, i + LIMITS.strokeSlots);
-      send(() => api.paint(P.id, me.id, { status, slots: chunk })).catch(() => {});
-    }
   }
 
-  function undo() {
-    const before = P.undo.pop();
-    if (!before) return;
+  /** Sends my draft, then drops it. On a failure what was not saved stays in the draft. */
+  async function validate() {
+    const me = mePerson();
+    if (!me || !P.draft.size || sendingNow()) return; // one send at a time for a person, in the whole tab
+    P.sending = true;
+    P.inflight++; // no reload between the requests
+    const key = `${P.id}.${me.id}`;
+    const flight = new Map(P.draft);
+    flights.set(key, flight);
+    render();
+    // the draft this send belongs to is in this page only while the page is open and the person picked;
+    // otherwise it is in the browser, and maybe in another page of this tab
+    const mine = () => !P.left && P.me === me.id;
     const byStatus = new Map();
-    for (const [k, v] of before) {
+    for (const [k, v] of flight) {
       if (!byStatus.has(v)) byStatus.set(v, []);
       byStatus.get(v).push(k);
     }
-    for (const [status, slots] of byStatus) paintSlots(slots, status, { record: false });
+    try {
+      for (const [status, list] of byStatus) {
+        for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
+          const chunk = list.slice(i, i + LIMITS.strokeSlots);
+          await send(() => api.paint(P.id, me.id, { status, slots: chunk }));
+          // what was sent is now on the server: it leaves the draft, unless painted again meanwhile
+          for (const k of chunk) {
+            if (status === BLANK) me.answers.delete(k);
+            else me.answers.set(k, status);
+            flight.delete(k);
+          }
+          if (mine()) {
+            for (const k of chunk) if (P.draft.get(k) === status) P.draft.delete(k);
+            saveDraft();
+          } else delivered(key, chunk.map((k) => [k, status]));
+        }
+      }
+      if (mine()) {
+        P.sent = !P.draft.size;
+        toast(t("sentToast"));
+      }
+    } catch { /* the toast says why; what was not delivered is still in the draft */ }
+    flights.delete(key);
+    if (!mine()) dispatchEvent(new CustomEvent("df-sent", { detail: { key, delivered: [], done: true } }));
+    P.sending = false;
+    P.inflight--;
+    if (P.left) return;
+    if (P.me !== null && pruneDraft()) saveDraft();
+    // a change heard while sending is ours unless it is newer than what the server answered us
+    if (P.heard > P.version) P.pending = true;
+    P.heard = 0;
     render();
+    settle();
   }
 
-  function quickFill(fill, onlyBlank = false) {
-    const me = mePerson();
-    if (P.part) fill = { ...fill, parts: P.part };
-    let slots = expandFill(P.s, { fill }) || [];
-    if (onlyBlank) slots = slots.filter((k) => shown(me.answers.get(k)) === BLANK); // an old No is blank too
-    paintSlots(slots, P.brush, { body: { fill, onlyBlank } });
-    closeSheet();
+  /** What a send delivered for a draft not shown by this page: it leaves the browser's copy if that
+   *  still holds it, and the page that shows that draft now hears of it. */
+  function delivered(key, entries) {
+    const stored = local.get(`draft.${key}`, null);
+    const kept = new Map((Array.isArray(stored) ? stored : [])
+      .filter((e) => Array.isArray(e) && typeof e[0] === "string" && BRUSHES.includes(e[1])));
+    for (const [k, status] of entries) if (kept.get(k) === status) kept.delete(k);
+    local.set(`draft.${key}`, kept.size ? [...kept] : null);
+    dispatchEvent(new CustomEvent("df-sent", { detail: { key, delivered: entries, done: false } }));
+  }
+
+  function discard() {
+    P.draft.clear();
+    P.sent = false;
+    saveDraft();
+    render();
   }
 
   /* ---- gestures on the calendar (BRIEF D11) ---- */
@@ -652,29 +765,25 @@ function pollPage(id) {
   }
 
   function bandClass(date, p) {
-    const me = mePerson();
-    return `band-part s${shown(me.answers.get(slotKey(date, p)))} ${P.part && P.part !== p ? "dim" : ""}`;
+    return `band-part s${shown(myStatus(slotKey(date, p)))} ${P.part && P.part !== p ? "dim" : ""}`;
   }
 
   function paintCellLocal(g, cell) {
-    const me = mePerson();
     for (const k of slotsForCell(cell)) {
       if (g.slots.has(k)) continue;
       g.slots.add(k);
-      if (!g.before.has(k)) g.before.set(k, me.answers.get(k) || BLANK);
-      if (P.brush === BLANK) me.answers.delete(k);
-      else me.answers.set(k, P.brush);
+      if (!g.before.has(k)) g.before.set(k, P.draft.has(k) ? P.draft.get(k) : undefined);
+      setDraft(k, P.brush);
     }
     paintCellView(cell);
     g.last = cell;
   }
 
   function paintCellView(cell) {
-    const me = mePerson();
     const d = cell.dataset.date;
     const parts = partsOf(P.s);
     if (!parts.length) {
-      cell.querySelector(".disc").className = `disc s${shown(me.answers.get(d))}`;
+      cell.querySelector(".disc").className = `disc s${shown(myStatus(d))}`;
     } else {
       cell.querySelectorAll(".band-part").forEach((b) => (b.className = bandClass(d, b.dataset.part)));
     }
@@ -683,30 +792,18 @@ function pollPage(id) {
   function commitGesture(g) {
     P.gesture = null;
     if (!g.slots.size) return settle();
-    const me = mePerson();
-    const changed = new Map([...g.before].filter(([k, v]) => v !== (me.answers.get(k) || BLANK)));
-    if (changed.size) {
-      P.undo.push(changed);
-      const list = [...changed.keys()];
-      for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
-        const chunk = list.slice(i, i + LIMITS.strokeSlots);
-        send(() => api.paint(P.id, me.id, { status: P.brush, slots: chunk })).catch(() => {});
-      }
-    }
+    P.sent = false;
+    saveDraft();
     if (g.last) P.anchor = { date: g.last.dataset.date };
-    if (!local.get("hint.period") && changed.size) {
-      local.set("hint.period", true);
-      toast(t("hintPeriod"), 4500);
-    }
     render();
+    settle();
   }
 
   function periodPaint(fromDate, toDate) {
     const fill = { from: fromDate, to: toDate };
     if (P.part) fill.parts = P.part;
-    const slots = expandFill(P.s, { fill }) || [];
-    paintSlots(slots, P.brush, { body: { fill } });
     P.anchor = { date: toDate };
+    paintSlots(expandFill(P.s, { fill }) || [], P.brush);
   }
 
   function attachGestures(grid) {
@@ -729,8 +826,7 @@ function pollPage(id) {
         if (g.moved || !P.anchor || P.anchor.date === cell.dataset.date) return;
         if (g.slots.size) {
           // a mouse press painted the cell already: undo that before painting the period
-          const me = mePerson();
-          for (const [k, v] of g.before) v ? me.answers.set(k, v) : me.answers.delete(k);
+          for (const [k, v] of g.before) v === undefined ? P.draft.delete(k) : P.draft.set(k, v);
           g.slots.clear();
           g.before.clear();
         }
@@ -794,14 +890,7 @@ function pollPage(id) {
     const { kind, data } = P.sheet;
     let title = "";
     let body = [];
-    if (kind === "fill") {
-      title = `${t("fillAll")} ${t("fillApply", { status: P.brush === BLANK ? t("status0") : t(STATUS_NAMES[P.brush]) })}`;
-      body = h("div", { class: "sheet-actions" },
-        P.part ? h("p", { class: "muted", text: t("fillOnly", { part: t(`part_${P.part}`) }) }) : null,
-        h("button", { type: "button", class: "btn", id: "fill-weekends", text: t("fillWeekends"), onclick: () => quickFill({ weekdays: "0000011" }) }),
-        h("button", { type: "button", class: "btn", id: "fill-weekdays", text: t("fillWeekdays"), onclick: () => quickFill({ weekdays: "1111100" }) }),
-        h("button", { type: "button", class: "btn", id: "fill-blanks", text: t("fillBlanks"), onclick: () => quickFill({}, true) }));
-    } else if (kind === "day") {
+    if (kind === "day") {
       title = data.part ? `${shortDate(data.date)} · ${t(`part_${data.part}`)}` : shortDate(data.date);
       const keys = data.part ? [slotKey(data.date, data.part)] : partsOf(P.s).length ? partsOf(P.s).map((p) => slotKey(data.date, p)) : [data.date];
       body = keys.map((k) => {
@@ -923,9 +1012,10 @@ function pollPage(id) {
   }
 
   function tabs() {
-    const tab = (k, label) => h("button", { type: "button", role: "tab", class: `tab ${P.tab === k ? "on" : ""}`, "aria-selected": P.tab === k ? "true" : "false", dataset: { tab: k }, text: label, onclick: () => { P.tab = k; render(); } });
+    const tab = (k, label, dot = false) => h("button", { type: "button", role: "tab", class: `tab ${P.tab === k ? "on" : ""}`, "aria-selected": P.tab === k ? "true" : "false", dataset: { tab: k }, onclick: () => { P.tab = k; render(); } },
+      label, dot ? h("span", { class: "draft-dot", title: t("draftDot"), "aria-label": t("draftDot") }) : null);
     return h("nav", { class: "band band-tabs", role: "tablist" },
-      tab("me", t("tabMe")), tab("all", `${t("tabAll")} · ${P.people.length}`), tab("table", t("tabTable")));
+      tab("me", t("tabMe"), P.draft.size > 0), tab("all", `${t("tabAll")} · ${P.people.length}`), tab("table", t("tabTable")));
   }
 
   function picker() {
@@ -1042,7 +1132,7 @@ function pollPage(id) {
         const cell = h("div", { class: `day ${on ? "on" : "off"} ${date === td ? "today" : ""} ${weekday(n0 + i) >= 5 ? "we" : ""}`, dataset: { date } }, disc);
         if (on) {
           if (mode === "me" && me) {
-            if (!parts.length) disc.className = `disc s${shown(me.answers.get(date))}`;
+            if (!parts.length) disc.className = `disc s${shown(myStatus(date))}`;
             else {
               disc.classList.add("parts");
               disc.append(...parts.map((p) => h("span", { class: bandClass(date, p), dataset: { part: p } })));
@@ -1123,9 +1213,24 @@ function pollPage(id) {
       h("div", { class: "scroller" }, h("table", { class: `grid-table ${parts.length ? "with-parts" : ""}` }, h("thead", {}, head), h("tbody", {}, rows))));
   }
 
+  /** The line above the bar: what to do first, what is not sent yet, or that it was sent. */
+  function fillHint() {
+    const parts = partsOf(P.s);
+    const box = (kind, text, small) => h("div", { class: `fill-hint ${kind}`, role: "status" }, h("strong", { text }), small ? h("small", { text: small }) : null);
+    if (P.draft.size) {
+      const n = draftDays();
+      return box("draft", t(n === 1 ? "draftOne" : "draftMany", { n }), t("draftHelp"));
+    }
+    if (!hasAnswered(mePerson())) return box("first", t(parts.length > 1 ? "firstHintMoments" : "firstHint"), t("periodTip"));
+    if (P.sent) return box("ok", t("sentTitle"), t("sentHelp"));
+    return null;
+  }
+
   function brushBar() {
     const parts = partsOf(P.s);
-    return h("div", { class: "brushbar", role: "toolbar" },
+    const n = draftDays();
+    return h("div", { class: "brushbar", role: "toolbar", "aria-busy": sendingNow() ? "true" : null },
+      fillHint(),
       parts.length > 1 ? h("button", {
         type: "button", class: `moment ${P.part ? "on" : ""}`, id: "moment", "aria-haspopup": "dialog",
         onclick: () => openSheet("moment"),
@@ -1142,8 +1247,8 @@ function pollPage(id) {
             onclick: () => { P.brush = st; render(); },
           }, h("span", { text: brushName(st) })))),
       h("div", { class: "tools" },
-        h("button", { type: "button", class: "tool", id: "fill", text: t("fillAll"), onclick: () => openSheet("fill") }),
-        h("button", { type: "button", class: "tool", id: "undo", disabled: !P.undo.length, text: `↶ ${t("undo")}`, onclick: undo })));
+        h("button", { type: "button", class: "tool", id: "discard", disabled: !P.draft.size || sendingNow(), text: t("discard"), onclick: discard }),
+        h("button", { type: "button", class: "tool go", id: "validate", disabled: !P.draft.size || sendingNow(), text: n ? t("validateN", { n }) : t("validate"), onclick: validate })));
   }
 
   function editForm() {
@@ -1191,6 +1296,7 @@ function pollPage(id) {
   }
 
   function render() {
+    if (P.left) return;
     if (P.notFound) {
       put(root, 
         h("header", { class: "band band-hero small" }, brandBar(), h("h1", { class: "hero-title", text: t("notFound") })),
@@ -1212,7 +1318,7 @@ function pollPage(id) {
         header(),
         recap(),
         tabs(),
-        h("main", { class: `page poll tab-${P.tab} ${partsOf(P.s).length > 1 ? "with-moment" : ""}` }, fresh ? h("p", { class: "fresh", text: t("deleteWarn") }) : null, content),
+        h("main", { class: `page poll tab-${P.tab} ${partsOf(P.s).length > 1 ? "with-moment" : ""} ${P.tab === "me" && mePerson() && (P.draft.size || P.sent || !hasAnswered(mePerson())) ? "with-hint" : ""}` }, fresh ? h("p", { class: "fresh", text: t("deleteWarn") }) : null, content),
         P.tab === "me" && mePerson() ? brushBar() : null,
         sheetView());
     }
@@ -1224,7 +1330,7 @@ function pollPage(id) {
   }
 
   load(true).then(() => {
-    if (P.notFound) return;
+    if (P.notFound || P.left) return; // left before the poll came: no live channel to open
     stop = watch(P.id, (version) => {
       if (version !== null && version <= P.version) return;
       // our own save can be announced before its answer arrives: decide when the save is done

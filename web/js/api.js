@@ -9,17 +9,26 @@ export class ApiError extends Error {
   }
 }
 
+/** A write that has no answer after this long fails ("network"): the page never waits on it for good. */
+export const WRITE_TIMEOUT_MS = 20000;
+
 async function call(method, path, body) {
   let res;
+  // AbortController + setTimeout, not AbortSignal.timeout: that one is missing before Safari 16
+  const ctl = method === "GET" ? null : new AbortController();
+  const timer = ctl ? setTimeout(() => ctl.abort(), WRITE_TIMEOUT_MS) : null;
   try {
     res = await fetch(path, {
       method,
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
+      signal: ctl ? ctl.signal : undefined,
     });
   } catch {
     throw new ApiError(0, "network");
+  } finally {
+    clearTimeout(timer);
   }
   let json = null;
   try {
