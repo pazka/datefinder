@@ -311,6 +311,19 @@ tr.me .who-btn { background: var(--hero); color: #fff; }
 .x { border: 0; background: var(--paper-2); width: 40px; height: 40px; font-size: 22px; font-weight: 900; }
 .sheet-actions { display: grid; gap: 6px; }
 .who-line { margin: 6px 0; overflow-wrap: anywhere; }
+.day-grid { width: 100%; border-collapse: separate; border-spacing: 3px; table-layout: fixed; }
+.day-grid th, .day-grid td { padding: 0; }
+.day-grid thead th { vertical-align: bottom; text-align: left; padding-bottom: 4px; }
+.day-grid .corner { width: 30%; }
+.day-grid .moment-name { display: block; font-size: 13px; font-weight: 900; text-transform: uppercase; overflow-wrap: anywhere; }
+.day-grid .heat-bar { display: block; height: 8px; margin: 4px 0 3px; }
+.day-grid .free { display: block; font-size: 12px; font-weight: 700; color: var(--ink-soft); }
+.day-grid tbody th { font-size: 14px; font-weight: 800; text-align: left; padding-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.day-grid tbody td { height: 30px; font-size: 12px; font-weight: 800; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.day-grid td.cant { background: var(--paper-2); color: var(--ink-soft); font-weight: 600; }
+.day-grid td.not-yet { color: var(--ink-soft); font-style: italic; font-weight: 600; }
+.day-grid tr.waiting th { opacity: .6; }
+.day-grid tr.me th { color: var(--hero); }
 .opt { border: 0; background: var(--paper-2); color: var(--ink); display: flex; align-items: center; gap: 12px; padding: 10px 12px; text-align: left; width: 100%; }
 .opt .mini { width: 28px; height: 28px; }
 .opt strong { display: block; font-size: 16px; font-weight: 900; }
