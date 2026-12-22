@@ -107,10 +107,19 @@ async function centre(p, selector, part = 0.5) {
 async function click(p, selector) {
   const [x, y] = await centre(p, selector);
   if (await isPhone(p)) {
-    // a finger stays down a moment: a touch that lasts no time at all was seen (twice in CI) to give no click
-    await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-    await sleep(60);
-    await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    // The emulated touch sometimes gives no click event at all (seen 3 times in CI on the P4 Send tap,
+    // with #validate enabled under the finger and nothing redrawn). On a button or a link, and only when
+    // the page received no click event whatever, the tap is made once more and the log says so. A click
+    // that arrives and does nothing still fails the case, and so does a second tap with no click.
+    const button = await p.evaluate(`!!document.querySelector(${JSON.stringify(selector)})?.closest("button, a")`);
+    for (let attempt = 1; ; attempt++) {
+      await p.evaluate("(() => { if (!window.__clickSpy) { window.__clickSpy = true; document.addEventListener('click', () => window.__clicks++, true); } window.__clicks = 0; return true; })()");
+      await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await sleep(60);
+      await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      if (!button || attempt === 2 || (await p.waitFor("window.__clicks > 0", 400))) break;
+      console.log(`  note: the tap on ${selector} gave no click event at all (touch emulation); tapped once more`);
+    }
   } else {
     await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
     await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
