@@ -23,6 +23,7 @@ env:
 jobs:
   test:   # unit + API + log tests (no dependency: nothing to install)
     runs-on: ubuntu-latest
+    timeout-minutes: 10   # takes about 15 s; a hung test fails here, not after GitHub's 6 h
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -37,6 +38,7 @@ jobs:
   image:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 45   # takes about 11 min (build, Trivy, smoke, 126 shots)
     permissions:
       contents: read
       packages: write

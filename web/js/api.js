@@ -26,14 +26,20 @@ async function call(method, path, body) {
       signal: ctl ? ctl.signal : undefined,
     });
   } catch {
+    clearTimeout(timer);
     throw new ApiError(0, "network");
+  }
+  // the time limit covers the whole answer: a body that is slow to come is cut off too
+  let json = null;
+  let cut = false;
+  try {
+    json = await res.json();
+  } catch {
+    cut = !!ctl?.signal.aborted; // else an empty body
   } finally {
     clearTimeout(timer);
   }
-  let json = null;
-  try {
-    json = await res.json();
-  } catch { /* empty */ }
+  if (cut) throw new ApiError(0, "network");
   if (!res.ok) throw new ApiError(res.status, json?.error || "other", json?.field);
   return json;
 }

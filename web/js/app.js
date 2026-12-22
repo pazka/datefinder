@@ -506,7 +506,7 @@ function pollPage(id) {
   const P = {
     id, data: null, s: null, slots: [], people: [], me: local.get(`me.${id}`), tab: "me", brush: YES,
     part: null, draft: new Map(), draftFor: undefined, sending: false, sent: false, inflight: 0, pending: false, gesture: null, anchor: null, sheet: null,
-    heard: 0, pressing: false, left: false,
+    heard: 0, pressing: false, left: false, stale: false,
     renaming: false, editing: false, version: 0, notFound: false, editErrors: {},
   };
   let stop = () => {};
@@ -525,7 +525,12 @@ function pollPage(id) {
         if (P.draft.get(k) === status) P.draft.delete(k);
       }
       if (e.detail.delivered.length) saveDraft();
+    } else if (!P.data && e.detail.delivered.length) {
+      // still loading: the poll on its way may have been read before this send landed
+      P.stale = true;
     }
+    // a send of a page that was left failed: said here, on the page that shows its draft, and nowhere else
+    if (e.detail.failed) toast(t("saveFailed", { why: errorText(e.detail.failed) }), 4000);
     if (!P.gesture) render();
   };
   addEventListener("df-sent", sendDone);
@@ -629,6 +634,12 @@ function pollPage(id) {
       }
       apply(view);
       render();
+      if (first && P.stale) {
+        // a send of a page left landed while this poll was on its way: read it again so the day shows as sent
+        P.stale = false;
+        P.pending = true;
+        settle();
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
         P.notFound = true;
@@ -659,7 +670,7 @@ function pollPage(id) {
       }
       return r;
     } catch (e) {
-      toast(t("saveFailed", { why: errorText(e) }), 4000);
+      if (!P.left) toast(t("saveFailed", { why: errorText(e) }), 4000); // a page that was left says nothing on the next one
       P.pending = true;
       throw e;
     } finally {
@@ -695,6 +706,7 @@ function pollPage(id) {
     // the draft this send belongs to is in this page only while the page is open and the person picked;
     // otherwise it is in the browser, and maybe in another page of this tab
     const mine = () => !P.left && P.me === me.id;
+    let failed = null;
     const byStatus = new Map();
     for (const [k, v] of flight) {
       if (!byStatus.has(v)) byStatus.set(v, []);
@@ -721,9 +733,13 @@ function pollPage(id) {
         P.sent = !P.draft.size;
         toast(t("sentToast"));
       }
-    } catch { /* the toast says why; what was not delivered is still in the draft */ }
+    } catch (e) {
+      // the toast says why (this page's, or the page that shows this draft now); what was not
+      // delivered is still in the draft
+      failed = e;
+    }
     flights.delete(key);
-    if (!mine()) dispatchEvent(new CustomEvent("df-sent", { detail: { key, delivered: [], done: true } }));
+    if (!mine()) dispatchEvent(new CustomEvent("df-sent", { detail: { key, delivered: [], done: true, failed: P.left ? failed : null } }));
     P.sending = false;
     P.inflight--;
     if (P.left) return;
@@ -1251,7 +1267,8 @@ function pollPage(id) {
     const box = (kind, text, small) => h("div", { class: `fill-hint ${kind}`, role: "status" }, h("strong", { text }), small ? h("small", { text: small }) : null);
     if (P.draft.size) {
       const n = draftDays();
-      return box("draft", t(n === 1 ? "draftOne" : "draftMany", { n }), t("draftHelp"));
+      // while a send is on its way the days are still in the draft: the line says they are being sent
+      return box("draft", t(n === 1 ? "draftOne" : "draftMany", { n }), sendingNow() ? t("sendingNow") : t("draftHelp"));
     }
     if (!hasAnswered(mePerson())) return box("first", t(parts.length > 1 ? "firstHintMoments" : "firstHint"), t("periodTip"));
     if (P.sent) return box("ok", t("sentTitle"), t("sentHelp"));

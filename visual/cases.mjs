@@ -111,18 +111,50 @@ async function click(p, selector) {
     // with #validate enabled under the finger and nothing redrawn). On a button or a link, and only when
     // the page received no click event whatever, the tap is made once more and the log says so. A click
     // that arrives and does nothing still fails the case, and so does a second tap with no click.
-    // Never on a target that is off when touched: a real finger does nothing there, and the case must see that.
+    // Never on a target that is off at any moment of the first tap (before it, at each touch and pointer
+    // event, or for an instant in between: a page handler that turns it off then on again): a real
+    // finger does nothing there, and the case must see that.
     const sel = JSON.stringify(selector);
     const retryable = () => p.evaluate(`(() => { const b = document.querySelector(${sel})?.closest("button, a"); return !!b && !b.disabled && b.getAttribute("aria-disabled") !== "true"; })()`);
     for (let attempt = 1; ; attempt++) {
       const canRetry = attempt === 1 && (await retryable());
-      await p.evaluate("(() => { if (!window.__clickSpy) { window.__clickSpy = true; for (const t of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click']) document.addEventListener(t, () => window.__seen.push(t), true); } window.__seen = []; return true; })()");
+      await p.evaluate(`(() => {
+        const off = (b) => !b || b.disabled || b.getAttribute("aria-disabled") === "true";
+        const target = () => document.querySelector(${sel})?.closest("button, a");
+        const look = () => { if (off(target())) window.__offDuringTap = true; };
+        if (!window.__clickSpy) {
+          window.__clickSpy = true;
+          for (const t of ["touchstart", "touchend", "pointerdown", "pointerup", "click"]) {
+            document.addEventListener(t, () => { window.__seen.push(t); window.__look?.(); setTimeout(() => window.__look?.(), 0); }, true);
+          }
+        }
+        window.__seen = [];
+        window.__offDuringTap = false;
+        window.__look = look;
+        // an attribute that turns the target off, even for an instant (the records keep the old value)
+        window.__tapWatch?.disconnect();
+        const b = target();
+        window.__tapWatch = new MutationObserver((records) => {
+          for (const r of records) {
+            if (r.target !== b) continue;
+            if (off(b) || (r.attributeName === "disabled" ? r.oldValue !== null : r.oldValue === "true")) window.__offDuringTap = true;
+          }
+        });
+        if (b) window.__tapWatch.observe(b, { attributes: true, attributeFilter: ["disabled", "aria-disabled"], attributeOldValue: true });
+        return true;
+      })()`);
       await p.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await sleep(60);
       await p.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       if (!canRetry || (await p.waitFor("window.__seen.includes('click')", 400))) break;
-      console.log(`  note: the tap on ${selector} gave no click event at all (touch emulation; the page got: ${(await p.evaluate("window.__seen.join(' ')")) || "nothing"}); tapped once more`);
+      const seen = (await p.evaluate("window.__seen.join(' ')")) || "nothing";
+      if (await p.evaluate("(() => { window.__look?.(); return window.__offDuringTap === true; })()")) {
+        console.log(`  note: the tap on ${selector} gave no click event (the page got: ${seen}), and the target was off during the tap: not tapped again`);
+        break;
+      }
+      console.log(`  note: the tap on ${selector} gave no click event at all (touch emulation; the page got: ${seen}); tapped once more`);
     }
+    await p.evaluate("(() => { window.__tapWatch?.disconnect(); window.__look = null; return true; })()").catch(() => {}); // the tap may have opened another page
   } else {
     await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
     await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
@@ -675,7 +707,14 @@ export const CASES = [
       await pick(p, 0);
       await press(p, day("2027-01-13"), 60);
       await must(p, `${draftLine} === '1 date pas encore envoyée'`, "a day painted back as sent stays in the draft");
-      await sendDraft(p);
+      // during the send (its answer held 1.5 s) the line says it is being sent
+      const offFr = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}), 1500));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
+      await click(p, "#validate");
+      await must(p, `${draftLine} === '1 date pas encore envoyée' && document.querySelector('.fill-hint.draft small')?.textContent === 'Envoi…' && document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'`, "the French line does not say the send is on its way", 1200);
+      await must(p, "document.querySelector('#validate').disabled && !document.querySelector('.fill-hint.draft')", "the draft was not sent");
+      await p.send("Fetch.disable");
+      offFr();
       await serverHas(base, id, "Farid", { "2027-01-12": 2, "2027-01-13": 0 }, "Validate did not replace the old No");
       await must(p, "document.querySelector('.fill-hint.ok strong')?.textContent === 'Vos dispos sont envoyées.' && document.querySelector('.fill-hint.ok small')?.textContent === 'Vous pouvez les changer quand vous voulez, puis valider à nouveau.'", "the French sent line is wrong");
       await p.evaluate("scrollTo(0, 0)");
@@ -784,12 +823,14 @@ export const CASES = [
       await press(p, day("2027-01-20"), 60);
       await click(p, "#validate");
       await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true' && document.querySelector('#validate').disabled && document.querySelector('#discard').disabled", "the bar does not say it is sending (aria-busy, both buttons off)");
+      await must(p, `${draftLine} === '1 date not sent yet' && document.querySelector('.fill-hint.draft small')?.textContent === 'Sending…'`, "the line does not say the send is on its way", 1000);
       await pick(p, 3);
       await press(p, day("2027-01-20"), 60);
       await press(p, day("2027-01-21"), 60);
       await serverHas(base, id, "Farid", { "2027-01-20": 2 }, "the held send did not arrive");
       await must(p, "!!document.querySelector('.brushbar') && !document.querySelector('.brushbar[aria-busy]')", "the held send did not finish on the page");
       await must(p, `${draftLine} === '2 dates not sent yet' && document.querySelector('.day[data-date="2027-01-20"] .disc').classList.contains('s3')`, "a day painted again during the send was lost (it shows what was sent)");
+      await must(p, "document.querySelector('.fill-hint.draft small')?.textContent === 'The others only see your changes once you send them.'", "once the send is answered, the line still says it is on its way");
       await storedIs(pids.Farid, ["2027-01-20=3", "2027-01-21=3"], "the browser lost what was painted during the send");
       // 3. another person picked during the send: the send does not touch their draft
       await click(p, "#validate");
@@ -909,6 +950,32 @@ export const CASES = [
       await must(p, `document.querySelector('.mebar strong')?.textContent === 'Ana' && ${draftLine} === '1 date not sent yet' && document.querySelector('.day[data-date="2027-01-28"] .disc').classList.contains('s2') && document.querySelector('.day[data-date="2027-02-02"] .disc').classList.contains('s3')`, "back on the poll, the day sent while away is not shown as sent, or the day painted again is not in the draft");
       await sendDraft(p);
       await serverHas(base, id, "Ana", { "2027-02-02": 3 }, "the day painted again during the send was not sent");
+      // 9b. the same page left, and its send fails: nothing is said on the home page; back on the poll the
+      // day is still in the draft (then Cancel: the server keeps 28 Jan as Maybe)
+      let failedF;
+      const failedOnHome = new Promise((ok) => (failedF = ok));
+      off = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.fulfillRequest", {
+        requestId: e.requestId, responseCode: 503, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from('{"error":"unavailable"}').toString("base64"),
+      }).catch(() => {}).then(failedF), 2000));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Request" }] });
+      await pick(p, 3);
+      await press(p, day("2027-01-28"), 60);
+      await click(p, "#validate");
+      await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await p.evaluate("document.querySelector('#toast').textContent = ''");
+      await click(p, ".brand");
+      await must(p, "document.documentElement.dataset.view === 'home' && !document.querySelector('.brushbar')", "the logo did not lead home");
+      await failedOnHome;
+      await sleep(800);
+      await must(p, "document.documentElement.dataset.view === 'home' && !/Could not save/.test(document.querySelector('#toast').textContent)", "the failed send of the page that was left said so on the home page", 300);
+      await p.send("Fetch.disable");
+      off();
+      await storedIs(pids.Ana, ["2027-01-28=3"], "the failed send of the page that was left lost its day");
+      await p.evaluate(`history.pushState(null, "", "/p/${id}"); dispatchEvent(new PopStateEvent("popstate"))`);
+      await must(p, `document.querySelector('.mebar strong')?.textContent === 'Ana' && ${draftLine} === '1 date not sent yet' && !document.querySelector('#validate').disabled`, "back on the poll, the day the failed send did not deliver is not in the draft");
+      await click(p, "#discard");
+      await must(p, "!document.querySelector('.fill-hint.draft') && document.querySelector('.day[data-date=\"2027-01-28\"] .disc').classList.contains('s2')", "Cancel did not drop the draft");
       // 10. left and opened again during a send: a day painted on the new page stays in the browser, and
       // the answer of the old page says nothing on it
       const leaveAndBack = async () => {
@@ -1014,6 +1081,38 @@ export const CASES = [
       off();
       await sendDraft(p);
       await serverHas(base, id, "Ana", { "2027-01-29": 2, "2027-01-30": 3 }, "the draft was not sent");
+      // 13b. the poll opened again is read by the server BEFORE the send of the page left lands, and its
+      // answer comes AFTER that send's: the day still shows as sent once the poll is drawn, with no
+      // other change to bring it (then 29 Jan back to Maybe)
+      let gets = 0;
+      let releasedG;
+      const loadedG = new Promise((ok) => (releasedG = ok));
+      off = p.on("Fetch.requestPaused", (e) => {
+        if (e.request.method === "GET") {
+          if (gets++) p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {});
+          else setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}).then(releasedG), 3000);
+        } else {
+          setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}), 1200);
+        }
+      });
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Request" }, { urlPattern: `*/api/polls/${id}`, requestStage: "Response" }] });
+      await pick(p, 3);
+      await press(p, day("2027-01-29"), 60);
+      await click(p, "#validate");
+      await must(p, "document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'", "the send did not start");
+      await click(p, ".brand");
+      await must(p, "document.documentElement.dataset.view === 'home'", "the logo did not lead home");
+      await p.evaluate("history.back()");
+      await serverHas(base, id, "Ana", { "2027-01-29": 3 }, "the send of the page left did not arrive");
+      await must(p, "!document.querySelector('.brushbar')", "the poll was drawn before the send landed: the case proves nothing", 300);
+      await loadedG;
+      await must(p, `document.querySelector('.mebar strong')?.textContent === 'Ana' && !document.querySelector('.fill-hint.draft') && document.querySelector('.day[data-date="2027-01-29"] .disc').classList.contains('s3')`, "the poll read before the send landed shows the day sent as blank", 3000);
+      await p.send("Fetch.disable");
+      off();
+      await pick(p, 2);
+      await press(p, day("2027-01-29"), 60);
+      await sendDraft(p);
+      await serverHas(base, id, "Ana", { "2027-01-29": 2 }, "29 Jan did not go back to Maybe");
       // 14. while the send of a left page is on its way, the poll opened again sends nothing (Send and
       // Cancel off) and compares its paints with what is on its way; once it is answered, Send is back
       let releasedE;
