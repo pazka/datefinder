@@ -197,7 +197,7 @@ async function pick(p, status) {
 }
 
 /** The draft line above the bar, or null. */
-const draftLine = "document.querySelector('.fill-hint.draft strong')?.textContent || null";
+const draftLine = "(document.querySelector('.fill-hint.draft strong')?.textContent || null)";
 
 /** Waits until the server holds `expected` (Map slot -> status subset) for `name`. */
 async function serverHas(base, id, name, expected, what) {
