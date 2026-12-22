@@ -1333,8 +1333,14 @@ export const CASES = [
       const want = {
         title: "mer. 13 janv.",
         head: ["Après-midi/1 dispo", "Soirée/3 dispo", "Nuit/0 dispo"],
-        rows: ["Ana|Disponible|Disponible|Peut-être", "Bastien|Si besoin|Disponible|Impossible", "Chloé|Impossible|Disponible|Impossible", "Farid|Pas encore répondu"],
+        rows: ["Ana|Dispo|Dispo|Peut-être", "Bastien|Si besoin|Dispo|Non", "Chloé|Non|Dispo|Non", "Farid|Pas encore répondu"],
       };
+      // the day shown is taken out of the poll by a live edit: the sheet goes and the page behind it follows
+      await click(p, '.mode-all .day[data-date="2027-01-29"] .num');
+      await must(p, `!!${grid}`, "29 Jan did not open");
+      await call(base, "PATCH", `/api/polls/${id}`, { end: "2027-01-28" });
+      await must(p, `!document.querySelector('.sheet') && !document.querySelector('.mode-all .day.on[data-date="2027-01-29"]') && !!document.querySelector('.mode-all .day.on[data-date="2027-01-28"]')`, "the live edit that took the open day out of the poll did not close its sheet, or the page behind it was not drawn", 6000);
+      await must(p, "!/Connexion perdue/.test(document.querySelector('#toast')?.textContent || '')", "the live edit with the day sheet open says the connection is lost");
       // touched on its bottom band (the night), then on its number: the same whole day both times
       for (const target of ['.mode-all .day[data-date="2027-01-13"] .band-part[data-part="n"]', '.mode-all .day[data-date="2027-01-13"] .num']) {
         await click(p, target);
@@ -1343,10 +1349,16 @@ export const CASES = [
         assert(got.title === want.title && JSON.stringify(got.head) === JSON.stringify(want.head) && JSON.stringify(got.rows) === JSON.stringify(want.rows), `the day detail after touching ${target}: ${JSON.stringify(got)}`);
         await must(p, "document.querySelectorAll('.sheet .who-line').length === 0 && !!document.querySelector('.sheet .day-grid tr.me') && document.querySelector('.sheet .day-grid tr.me th').textContent === 'Ana'", "the day detail also lists by status, or does not mark me");
         await must(p, "(() => { const s = document.querySelector('.sheet'); return s.scrollWidth <= s.clientWidth; })()", "the day detail is wider than the sheet");
+        await must(p, "[...document.querySelectorAll('.sheet .day-grid tbody td[title]')].map((c) => c.title + '=' + c.getAttribute('aria-label')).slice(0, 3).join('|') === 'Disponible=Disponible|Disponible=Disponible|Peut-être=Peut-être'", "a cell does not give the full status word");
         if (target.endsWith(".num")) break;
         await click(p, ".sheet .x");
         await must(p, "!document.querySelector('.sheet')", "the day detail did not close");
       }
+      // the poll gets a morning while the sheet is open: 4 columns, and at 390 px no word is cut or broken
+      await call(base, "PATCH", `/api/polls/${id}`, { parts: "maen" });
+      await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name')].map((m) => m.textContent).join('|') === 'Matin|Après-midi|Soirée|Nuit'", "the open day did not follow the poll to 4 moments", 6000);
+      await must(p, "[...document.querySelectorAll('.sheet .day-grid .moment-name, .sheet .day-grid tbody td')].every((c) => c.scrollWidth <= c.clientWidth)", "a moment name or a status overflows its cell");
+      await must(p, "(() => { const s = document.querySelector('.sheet'); return s.scrollWidth <= s.clientWidth; })()", "the 4-moment day detail is wider than the sheet");
     },
   },
 
