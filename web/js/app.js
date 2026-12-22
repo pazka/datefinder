@@ -534,9 +534,16 @@ function pollPage(id) {
     if (!P.gesture) render();
   };
   addEventListener("df-sent", sendDone);
+  // a travel time, a name, the settings or a removal written by a page of this poll that was left (the
+  // language button rebuilds the page) failed: said here, since this page shows the same poll
+  const writeFailed = (e) => {
+    if (!P.left && e.detail.poll === P.id) toast(t("saveFailed", { why: errorText(e.detail.error) }), 4000);
+  };
+  addEventListener("df-failed", writeFailed);
   cleanup = () => {
     P.left = true;
     removeEventListener("df-sent", sendDone);
+    removeEventListener("df-failed", writeFailed);
     stop();
   };
 
@@ -660,7 +667,9 @@ function pollPage(id) {
 
   /* ---- writes ---- */
 
-  async function send(fn) {
+  /** A write of this page. `relay`: if the page was left meanwhile, its failure is said on the page now open
+   *  on the same poll, if any (a paint send passes false: its failure goes to the page of its draft). */
+  async function send(fn, relay = true) {
     P.inflight++;
     try {
       const r = await fn();
@@ -670,7 +679,8 @@ function pollPage(id) {
       }
       return r;
     } catch (e) {
-      if (!P.left) toast(t("saveFailed", { why: errorText(e) }), 4000); // a page that was left says nothing on the next one
+      if (!P.left) toast(t("saveFailed", { why: errorText(e) }), 4000);
+      else if (relay) dispatchEvent(new CustomEvent("df-failed", { detail: { poll: P.id, error: e } })); // never on another poll
       P.pending = true;
       throw e;
     } finally {
@@ -716,7 +726,7 @@ function pollPage(id) {
       for (const [status, list] of byStatus) {
         for (let i = 0; i < list.length; i += LIMITS.strokeSlots) {
           const chunk = list.slice(i, i + LIMITS.strokeSlots);
-          await send(() => api.paint(P.id, me.id, { status, slots: chunk }));
+          await send(() => api.paint(P.id, me.id, { status, slots: chunk }), false);
           // what was sent is now on the server: it leaves the draft, unless painted again meanwhile
           for (const k of chunk) {
             if (status === BLANK) me.answers.delete(k);
@@ -917,7 +927,8 @@ function pollPage(id) {
           h("span", { class: "free", text: t("freeCount", { n: free }) }));
       }));
     const rows = P.people.map((person) => {
-      const name = h("th", { scope: "row", title: person.name, text: person.name }); // a long name wraps, never cut
+      const long = Math.max(...person.name.split(/[\s-]+/).map((w) => w.length)) > 9;
+      const name = h("th", { scope: "row", class: long ? "long" : null, title: person.name, text: person.name }); // a long name wraps, never cut
       if (!hasAnswered(person)) {
         return h("tr", { class: `waiting ${person.id === P.me ? "me" : ""}` }, name, h("td", { colspan: String(keys.length), class: "not-yet", text: t("waiting") }));
       }
