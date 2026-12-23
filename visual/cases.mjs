@@ -358,7 +358,7 @@ export const CASES = [
     steps: async (p, base) => {
       await open(p, base, "/new");
       await click(p, '[data-kind="day"]');
-      await must(p, "/People will answer from 4 January 2027 to 4 April 2027/.test(document.querySelector('.suggest').textContent) && !document.querySelector('input[name=start]')", "any time soon should suggest the next 3 months, dates folded");
+      await must(p, "/The dates offered run from 4 January 2027 to 4 April 2027/.test(document.querySelector('.suggest').textContent) && !document.querySelector('input[name=start]')", "any time soon should suggest the next 3 months, dates folded");
       await click(p, "#change-dates");
       await p.evaluate(`(() => { const set = (n, v) => { const el = document.querySelector('input[name=' + n + ']'); el.value = v; el.dispatchEvent(new Event('change')); }; set('start', '2027-02-01'); return true; })()`);
       await sleep(50);
@@ -516,17 +516,24 @@ export const CASES = [
       const { id, pids } = await seedTrip(base);
       await open(p, base, `/p/${id}`);
       await must(p, "document.querySelector('button[data-tab=\"me\"]')?.textContent === 'Me' && document.querySelector('button[data-tab=\"all\"]')?.textContent.startsWith('Everyone')", "the first tab is not called Me (owner, 2026-12-22)");
+      // the rarely used poll tools sit small in the top bar, beside the language, above the title (owner, 2026-12-23)
+      await must(p, "(() => { const bar = document.querySelector('.poll-head .brandbar'); const t = [...bar.querySelectorAll('.head-tools button')].map((b) => b.textContent); const title = document.querySelector('.poll-title'); return t.join('|') === 'Copy the link|Edit poll|Français' && !document.querySelector('.head-actions') && bar.getBoundingClientRect().bottom <= title.getBoundingClientRect().top && [...bar.querySelectorAll('.head-tools button')].every((x) => x.getBoundingClientRect().height <= 40); })()", "Copy the link and Edit poll are not small buttons in the top bar, before the title");
+      await must(p, `(getComputedStyle(document.querySelector('.poll-head .brand-name')).display === 'none') === (innerWidth <= 480)`, "on a phone the brand should keep its logo only (room for the tools), elsewhere its name");
+      await must(p, "[...document.querySelectorAll('.poll-head .head-tools button')].every((x) => x.getBoundingClientRect().right <= innerWidth && x.getBoundingClientRect().left >= 0)", "a top bar tool goes off the screen");
       // "Who are you?": picking my name is enough (no new person), and the page remembers it
       await click(p, await byText(p, ".chips.names .chip", "Ana", "t-ana"));
       await must(p, "document.querySelector('.mebar strong')?.textContent === 'Ana' && document.querySelectorAll('.mode-me .day.on').length === 84", "Ana's calendar is not shown");
+      // one verb family (owner, 2026-12-23): no "paint", "vote" or "answer" in what a visitor reads
+      await must(p, "document.querySelector('.blank-hint')?.textContent === 'Tap or drag over the dates that suit you: a blank date counts as “can\\'t”.'", "the hint under my name is not the tap/drag one");
+      await must(p, "!/\\b(paint|vote|voting|answer)/i.test(document.body.innerText)", "a word of the old vocabulary (paint, vote, answer) is still shown");
       assert(await p.evaluate(`JSON.parse(localStorage.getItem("df.me.${id}")) === ${pids.Ana}`), "the page does not remember Ana");
       assert((await call(base, "GET", `/api/polls/${id}`)).people.length === 6, "picking a name created a person");
       await p.evaluate("scrollTo(0, 0)");
       await must(p, "document.querySelector('.brush.on')?.dataset.status === '1'", "the brush does not start on Available");
       // blank = impossible (owner, 2026-12-21): no "No" brush, and the page says what a blank means
       await must(p, "[...document.querySelectorAll('.brush')].map((b) => b.dataset.status).join() === '1,2,3,0'", "the brushes are not Available, Maybe, If needed, Eraser");
-      await must(p, "/anything left blank counts as “can't”/.test(document.querySelector('.blank-hint')?.textContent || '')", "the page does not say that a blank is impossible");
-      // a whole-day poll has no moment button, no band legend and no "voting for" line
+      await must(p, "/a blank date counts as “can't”/.test(document.querySelector('.blank-hint')?.textContent || '')", "the page does not say that a blank is impossible");
+      // a whole-day poll has no moment button, no band legend and no "moments offered" line
       await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.asks')", "a whole-day poll shows moment controls");
       // the bar: Cancel and Validate, both off while nothing changed; no quick fill, no step undo
       await must(p, "[...document.querySelectorAll('.tools .tool')].map((b) => b.id + (b.disabled ? ':off' : ':on')).join() === 'discard:off,validate:off' && document.querySelector('#validate').textContent === 'Send' && !document.querySelector('#fill') && !document.querySelector('#undo')", "the bar is not Cancel + Validate, both off");
@@ -552,7 +559,7 @@ export const CASES = [
       assert(((await answersOf(base, id, "Farid")).get("2027-01-13") || 0) === 0, "a tap was sent before Validate");
       await sendDraft(p);
       await serverHas(base, id, "Farid", { "2027-01-13": 2 }, "Validate did not save Maybe");
-      await must(p, "document.querySelector('.fill-hint.ok strong')?.textContent === 'Your answers are sent.' && document.querySelector('#discard').disabled && !document.querySelector('.draft-dot')", "the page does not say the answers are sent");
+      await must(p, "document.querySelector('.fill-hint.ok strong')?.textContent === 'Your availabilities are sent.' && document.querySelector('#discard').disabled && !document.querySelector('.draft-dot')", "the page does not say the answers are sent");
       // the announcement of our own save can also come AFTER its answer (slow network): the page,
       // already at that version, must not rebuild itself; a newer version is loaded
       await sleep(600);
@@ -704,20 +711,20 @@ export const CASES = [
       await pick(p, 2);
       await press(p, day("2027-01-12"), 60);
       await press(p, day("2027-01-13"), 60);
-      await must(p, `${draftLine} === '2 dates pas encore envoyées' && document.querySelector('#validate').textContent === 'Valider (2)' && document.querySelector('#discard').textContent === 'Annuler'`, "the French draft line or buttons are wrong");
+      await must(p, `${draftLine} === '2 dates pas encore validées' && document.querySelector('#validate').textContent === 'Valider (2)' && document.querySelector('#discard').textContent === 'Annuler'`, "the French draft line or buttons are wrong");
       await pick(p, 0);
       await press(p, day("2027-01-13"), 60);
-      await must(p, `${draftLine} === '1 date pas encore envoyée'`, "a day painted back as sent stays in the draft");
+      await must(p, `${draftLine} === '1 date pas encore validée'`, "a day painted back as sent stays in the draft");
       // during the send (its answer held 1.5 s) the line says it is being sent
       const offFr = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}), 1500));
       await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
       await click(p, "#validate");
-      await must(p, `${draftLine} === '1 date pas encore envoyée' && document.querySelector('.fill-hint.draft small')?.textContent === 'Envoi…' && document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'`, "the French line does not say the send is on its way", 1200);
+      await must(p, `${draftLine} === '1 date pas encore validée' && document.querySelector('.fill-hint.draft small')?.textContent === 'Envoi…' && document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'`, "the French line does not say the send is on its way", 1200);
       await must(p, "document.querySelector('#validate').disabled && !document.querySelector('.fill-hint.draft')", "the draft was not sent");
       await p.send("Fetch.disable");
       offFr();
       await serverHas(base, id, "Farid", { "2027-01-12": 2, "2027-01-13": 0 }, "Validate did not replace the old No");
-      await must(p, "document.querySelector('.fill-hint.ok strong')?.textContent === 'Vos dispos sont envoyées.' && document.querySelector('.fill-hint.ok small')?.textContent === 'Vous pouvez les changer quand vous voulez, puis valider à nouveau.'", "the French sent line is wrong");
+      await must(p, "document.querySelector('.fill-hint.ok strong')?.textContent === 'Vos disponibilités sont validées.' && document.querySelector('.fill-hint.ok small')?.textContent === 'Vous pouvez les changer quand vous voulez, puis valider à nouveau.'", "the French sent line is wrong");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -1176,7 +1183,7 @@ export const CASES = [
       await click(p, '[data-tab="all"]');
       await must(p, "document.querySelectorAll('.mode-all .win-day').length >= 3 && document.querySelectorAll('.recap li').length === 5", "the best windows are not marked");
       // Farid has filled nothing: he is named apart, not counted as impossible everywhere
-      await must(p, "document.querySelector('.band-recap .waiting')?.textContent === 'Not answered yet: Farid'", "the recap does not name who has not answered");
+      await must(p, "document.querySelector('.band-recap .waiting')?.textContent === 'Not filled yet: Farid'", "the recap does not name who has not answered");
       await must(p, "[...document.querySelectorAll('.legend li')].map((l) => l.textContent).join('|') === \"Available|Maybe|If needed|Blank = can't make it\"", "the legend does not say that a blank is impossible");
       await p.evaluate("scrollTo(0, 0)");
     },
@@ -1195,14 +1202,14 @@ export const CASES = [
       await must(p, "!!document.querySelector('.sheet .who-line')", "the day detail did not open");
       const mixedLines = await p.evaluate("[...document.querySelectorAll('.sheet .who-line')].map((l) => l.textContent)");
       assert(mixedLines.some((l) => /^Can't · \d/.test(l) && !l.includes("Farid")), `a blank left by someone who answered is not under Can't: ${JSON.stringify(mixedLines)}`);
-      assert(mixedLines.includes("Not answered yet · 1 Farid"), `the not-answered line is not Farid alone: ${JSON.stringify(mixedLines)}`);
+      assert(mixedLines.includes("Not filled yet · 1 Farid"), `the not-answered line is not Farid alone: ${JSON.stringify(mixedLines)}`);
       await click(p, ".sheet .x");
       await must(p, "!document.querySelector('.sheet')", "the day detail did not close");
       await click(p, '.mode-all .day.on[data-date="2027-01-09"]');
       await must(p, "/Sat 9 Jan/.test(document.querySelector('.sheet h3')?.textContent || '') && /Farid/.test(document.querySelector('.sheet').textContent)", "the day detail does not list who is free and who did not answer");
       // who has not answered is apart from who cannot
       const lines = await p.evaluate("[...document.querySelectorAll('.sheet .who-line')].map((l) => l.textContent)");
-      assert(lines.includes("Not answered yet · 1 Farid"), `no "not answered" line for Farid: ${JSON.stringify(lines)}`);
+      assert(lines.includes("Not filled yet · 1 Farid"), `no "not answered" line for Farid: ${JSON.stringify(lines)}`);
       assert(lines.every((l) => !/^Can't/.test(l) || !l.includes("Farid")), `Farid is counted as impossible: ${JSON.stringify(lines)}`);
     },
   },
@@ -1235,7 +1242,7 @@ export const CASES = [
       await must(p, "document.querySelectorAll('.grid-table tbody tr').length === 6 && document.querySelectorAll('.grid-table thead th').length === 85", "the table is not 6 people x 84 days");
       // Farid filled nothing: his row (only his) is marked as not answered
       await must(p, "[...document.querySelectorAll('.grid-table tbody tr.waiting')].map((r) => r.querySelector('.who-btn').textContent).join() === 'Farid'", "the not-answered row is not Farid's alone");
-      await must(p, "document.querySelector('.grid-table tbody tr.waiting .who-btn')?.title === 'Not answered yet'", "Farid's name does not say he has not answered");
+      await must(p, "document.querySelector('.grid-table tbody tr.waiting .who-btn')?.title === 'Not filled yet'", "Farid's name does not say he has not answered");
       await p.evaluate("scrollTo(0, 0)");
     },
   },
@@ -1268,7 +1275,7 @@ export const CASES = [
       await call(base, "POST", `/api/polls/${id}/people`, { name: "Ana" });
       await call(base, "POST", `/api/polls/${id}/people`, { name: "Bo" });
       await open(p, base, `/p/${id}`);
-      await must(p, "/No answers yet/.test(document.querySelector('.band-recap').textContent)", "an empty poll should say there is no answer yet");
+      await must(p, "/Nobody has filled yet/.test(document.querySelector('.band-recap').textContent)", "an empty poll should say there is no answer yet");
       await click(p, '[data-tab="all"]');
       await must(p, "(() => { const d = [...document.querySelectorAll('.mode-all .day.on .disc')]; return d.length === 84 && d.every((x) => x.classList.contains('s0') && !x.style.background) && !document.querySelector('.no-dot'); })()",
         "before anyone answers, Everyone paints days (impossible) instead of hatching them");
@@ -1349,7 +1356,7 @@ export const CASES = [
       // Bo has filled nothing: the line above the bar says to pick a moment first
       await must(p, "document.querySelector('.fill-hint.first strong')?.textContent === 'Pick a moment, then tap the dates you can make.'", "no first-visit line on a moment poll");
       // the header says which moments are asked; the legend says which band is which
-      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"We're voting for: the afternoon, the evening and the night\"", "the header does not say which moments are asked");
+      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"Moments offered: the afternoon, the evening and the night\"", "the header does not say which moments are asked");
       await must(p, "document.querySelector('.bands-legend')?.textContent === 'Each day, top to bottom: afternoon, evening, night'", "the band legend is missing or wrong");
       // a tap paints the whole day (all its moments)
       await must(p, "/Moment: Whole day/.test(document.querySelector('#moment')?.textContent || '')", "the moment button does not say the whole day");
@@ -1428,13 +1435,14 @@ export const CASES = [
       await paint("Chloé", 1, ["2027-01-13:e", "2027-01-20:a"]); // Farid has not answered
       await open(p, base, `/p/${id}`, { lang: "fr", me: { id, pid: people.Ana } });
       await must(p, "document.querySelector('button[data-tab=\"me\"]')?.textContent === 'Moi' && document.querySelector('button[data-tab=\"all\"]')?.textContent.startsWith('Tout le monde')", "the first tab is not called Moi (owner, 2026-12-22)");
+      await must(p, "!/(peign|peint|vote|répond)/i.test(document.body.innerText) && document.querySelector('.band-recap .waiting')?.textContent.startsWith('Pas encore rempli')", "a word of the old vocabulary (peindre, voter, répondre) is still shown in French");
       await click(p, '[data-tab="all"]');
       const grid = "document.querySelector('.sheet .day-grid')";
       const read = `(() => { const g = ${grid}; if (!g) return null; return { title: document.querySelector('.sheet h3').textContent, head: [...g.querySelectorAll('thead th:not(.corner)')].map((th) => th.querySelector('.moment-name').textContent + '/' + th.querySelector('.free').textContent), rows: [...g.querySelectorAll('tbody tr')].map((r) => [...r.children].map((c) => c.textContent).join('|')) }; })()`;
       const want = {
         title: "mer. 13 janv.",
         head: ["Après-midi/1 dispo", "Soirée/3 dispo", "Nuit/0 dispo"],
-        rows: ["Ana|Dispo|Dispo|Peut-être", "Bastien|Si besoin|Dispo|Non", "Chloé|Non|Dispo|Non", "Farid|Pas encore répondu", "Marie-Claire|Pas encore répondu", "Marie-Anne|Pas encore répondu", "Jean-Baptiste|Pas encore répondu"],
+        rows: ["Ana|Dispo|Dispo|Peut-être", "Bastien|Si besoin|Dispo|Non", "Chloé|Non|Dispo|Non", "Farid|Pas encore rempli", "Marie-Claire|Pas encore rempli", "Marie-Anne|Pas encore rempli", "Jean-Baptiste|Pas encore rempli"],
       };
       // the day shown is taken out of the poll by a live edit: the sheet goes and the page behind it follows
       await click(p, '.mode-all .day[data-date="2027-01-29"] .num');
@@ -1513,7 +1521,7 @@ export const CASES = [
       await call(base, "POST", `/api/polls/${id}/people/${a}/paint`, { status: 2, slots: ["2027-01-09:a"] });
       await open(p, base, `/p/${id}`, { lang: "fr", me: { id, pid: a } });
       // the line under the title, then the organizer's description
-      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"On vote pour : l'après-midi et la soirée\"", "the header does not say which moments are asked");
+      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"Moments proposés : l'après-midi et la soirée\"", "the header does not say which moments are asked");
       await must(p, "(() => { const a = document.querySelector('.poll-head .asks'); const d = document.querySelector('.poll-head .desc'); return !!a && !!d && !!(a.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING); })()", "the description is not after the \"voting for\" line");
       await must(p, "document.querySelector('.bands-legend')?.textContent === 'Chaque jour, de haut en bas : après-midi, soirée'", "the band legend is missing or wrong");
       await p.evaluate("scrollTo(0, 0)");
@@ -1576,7 +1584,7 @@ export const CASES = [
       await click(p, "#moment");
       await click(p, "#moment-e");
       await call(base, "PATCH", `/api/polls/${id}`, { parts: "e" });
-      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"We're voting for: the evening\"", "a 1-moment poll does not say which moment is asked");
+      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"Moments offered: the evening\"", "a 1-moment poll does not say which moment is asked");
       await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.band-part.dim')", "a 1-moment poll shows moment controls, or keeps a moment picked");
       await press(p, day("2027-01-13"), 60);
       await sendDraft(p);
