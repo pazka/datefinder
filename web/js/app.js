@@ -1069,7 +1069,7 @@ function pollPage(id) {
         }),
         h("button", { type: "button", class: "head-tool", id: "edit", text: t("editPoll"), onclick: () => { P.editing = true; render(); } })),
       h("h1", { class: "poll-title", text: s.title }),
-      partsOf(s).length ? h("p", { class: "asks", text: t("askedFor", { parts: partsPhrase(partsOf(s)) }) }) : null,
+      partsOf(s).length ? h("p", { class: "asks", text: t(partsOf(s).length === 1 ? "askedForOne" : "askedFor", { parts: partsPhrase(partsOf(s)) }) }) : null,
       desc,
       h("p", { class: `expiry ${soon ? "soon" : ""}`, text: soon ? t("expiresSoon", { date: longDate(dateFromMs(exp)) }) : t("keptUntil", { date: longDate(dateFromMs(exp)) }) }));
   }

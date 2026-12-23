@@ -719,7 +719,7 @@ export const CASES = [
       const offFr = p.on("Fetch.requestPaused", (e) => setTimeout(() => p.send("Fetch.continueRequest", { requestId: e.requestId }).catch(() => {}), 1500));
       await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/paint", requestStage: "Response" }] });
       await click(p, "#validate");
-      await must(p, `${draftLine} === '1 date pas encore validée' && document.querySelector('.fill-hint.draft small')?.textContent === 'Envoi…' && document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'`, "the French line does not say the send is on its way", 1200);
+      await must(p, `${draftLine} === '1 date pas encore validée' && document.querySelector('.fill-hint.draft small')?.textContent === 'Validation…' && document.querySelector('.brushbar').getAttribute('aria-busy') === 'true'`, "the French line does not say the send is on its way", 1200);
       await must(p, "document.querySelector('#validate').disabled && !document.querySelector('.fill-hint.draft')", "the draft was not sent");
       await p.send("Fetch.disable");
       offFr();
@@ -1584,7 +1584,7 @@ export const CASES = [
       await click(p, "#moment");
       await click(p, "#moment-e");
       await call(base, "PATCH", `/api/polls/${id}`, { parts: "e" });
-      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"Moments offered: the evening\"", "a 1-moment poll does not say which moment is asked");
+      await must(p, "document.querySelector('.poll-head .asks')?.textContent === \"Moment offered: the evening\"", "a 1-moment poll does not say which moment is asked");
       await must(p, "!document.querySelector('#moment') && !document.querySelector('.bands-legend') && !document.querySelector('.band-part.dim')", "a 1-moment poll shows moment controls, or keeps a moment picked");
       await press(p, day("2027-01-13"), 60);
       await sendDraft(p);
