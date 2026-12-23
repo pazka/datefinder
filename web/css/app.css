@@ -70,7 +70,12 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.15; }
 .brandbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 900; font-size: 18px; text-decoration: none; letter-spacing: -.01em; }
 .logo { width: 22px; height: 22px; border-radius: 50%; background: conic-gradient(var(--yes) 0 25%, var(--maybe) 0 50%, var(--ifneeded) 0 75%, var(--no) 0); }
-.lang { background: rgba(255,255,255,.16); border: 0; color: inherit; padding: 6px 10px; font-weight: 700; font-size: 14px; }
+.brandbar { gap: 10px; }
+.head-tools { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.lang, .head-tool { background: rgba(255,255,255,.16); border: 0; color: inherit; padding: 6px 10px; font-weight: 700; font-size: 14px; }
+.head-tool:hover, .lang:hover { background: rgba(255,255,255,.26); }
+/* on a phone the poll's tools need the room: the brand keeps its logo only (it still links home) */
+@media (max-width: 480px) { .poll-head .brand-name { display: none; } .poll-head .head-tool, .poll-head .lang { font-size: 13px; padding: 6px 9px; } }
 .hero-title { font-size: clamp(28px, 6vw, 46px); font-weight: 900; letter-spacing: -.02em; max-width: 18ch; }
 .poll-title { font-size: clamp(24px, 5vw, 38px); font-weight: 900; letter-spacing: -.02em; overflow-wrap: anywhere; }
 .how { margin: 14px 0 18px; padding-left: 22px; font-weight: 600; }

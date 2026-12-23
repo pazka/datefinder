@@ -156,10 +156,11 @@ function langButton() {
   });
 }
 
-function brandBar() {
+/** The top bar: the brand, then the page's rarely used tools (a poll's link and settings) and the language. */
+function brandBar(...tools) {
   return h("div", { class: "brandbar" },
-    h("a", { class: "brand", href: "/", "data-link": "" }, h("span", { class: "logo", "aria-hidden": "true" }), "datefinder"),
-    langButton());
+    h("a", { class: "brand", href: "/", "data-link": "", "aria-label": "datefinder" }, h("span", { class: "logo", "aria-hidden": "true" }), h("span", { class: "brand-name", text: "datefinder" })),
+    h("div", { class: "head-tools" }, tools, langButton()));
 }
 
 /* ---------- router ---------- */
@@ -1052,14 +1053,11 @@ function pollPage(id) {
     const desc = s.description
       ? h("div", { class: "desc" }, h("p", { class: "desc-text", text: s.description }))
       : null;
+    // copying the link and editing the poll are done once: small, in the top bar, so the poll reads first
     return h("header", { class: "band band-hero poll-head" },
-      brandBar(),
-      h("h1", { class: "poll-title", text: s.title }),
-      partsOf(s).length ? h("p", { class: "asks", text: t("askedFor", { parts: partsPhrase(partsOf(s)) }) }) : null,
-      desc,
-      h("div", { class: "head-actions" },
+      brandBar(
         h("button", {
-          type: "button", class: "btn light", id: "share", text: t("share"),
+          type: "button", class: "head-tool", id: "share", text: t("share"),
           onclick: async () => {
             try {
               await navigator.clipboard.writeText(location.href);
@@ -1069,7 +1067,10 @@ function pollPage(id) {
             }
           },
         }),
-        h("button", { type: "button", class: "btn ghost-light", id: "edit", text: t("editPoll"), onclick: () => { P.editing = true; render(); } })),
+        h("button", { type: "button", class: "head-tool", id: "edit", text: t("editPoll"), onclick: () => { P.editing = true; render(); } })),
+      h("h1", { class: "poll-title", text: s.title }),
+      partsOf(s).length ? h("p", { class: "asks", text: t("askedFor", { parts: partsPhrase(partsOf(s)) }) }) : null,
+      desc,
       h("p", { class: `expiry ${soon ? "soon" : ""}`, text: soon ? t("expiresSoon", { date: longDate(dateFromMs(exp)) }) : t("keptUntil", { date: longDate(dateFromMs(exp)) }) }));
   }
 
