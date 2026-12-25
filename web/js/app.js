@@ -74,11 +74,13 @@ function nowMs() {
 // stays whole: a browser without a hyphenation dictionary for the page's language breaks it anywhere, and
 // can leave one letter alone on the next line (#95). Measured with the page's own font, whatever it is.
 let measure;
+const FIT_FLOOR_PX = 10;
 function fitNames(scope) {
   // the people's names and the moment names ("Afternoon" in a wide font, #95)
   for (const el of scope.querySelectorAll(".day-grid tbody th, .day-grid .moment-name")) {
     el.style.fontSize = "";
-    const word = el.textContent.split(/[\s-]+/).reduce((a, w) => (w.length > a.length ? w : a), "");
+    // a script written without spaces (Chinese, Japanese, Korean) may break between any 2 characters: none of it is a word to keep whole (#112)
+    const word = el.textContent.split(/[\s-]+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u).reduce((a, w) => (w.length > a.length ? w : a), "");
     if (word.length < 6) continue;
     const cell = el.closest("th");
     const box = getComputedStyle(cell);
@@ -88,7 +90,8 @@ function fitNames(scope) {
     measure ||= document.createElement("canvas").getContext("2d");
     measure.font = `${cs.fontWeight} ${size}px ${cs.fontFamily}`;
     const wide = measure.measureText(word).width;
-    if (wide > room && room > 0) el.style.fontSize = `${Math.max(9, Math.floor((size * room * 10) / wide) / 10)}px`;
+    // down to 10 px; a word too wide even at 10 px keeps the column's size and wraps: smaller would gain nothing (#112)
+    if (wide > room && room > 0 && (wide * FIT_FLOOR_PX) / size <= room) el.style.fontSize = `${Math.max(FIT_FLOOR_PX, Math.floor((size * room * 10) / wide) / 10)}px`;
   }
 }
 addEventListener("resize", () => fitNames(document));
