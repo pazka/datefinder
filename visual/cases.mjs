@@ -1505,6 +1505,17 @@ export const CASES = [
       if (!(await p.waitFor(`${broken} === ''`, 5000))) throw new Error(`a one-word name or moment name is broken inside the word (fitNames, #95): ${await p.evaluate(broken)}`);
       // a compound name keeps the column's own size when each of its parts fits
       await must(p, "(() => { const th = [...document.querySelectorAll('.sheet .day-grid tbody th')].find((x) => x.textContent === 'Marie-Anne'); return th && th.style.fontSize === ''; })()", "a name whose words all fit was made smaller");
+      // the shrink never goes under its 10 px floor, and a name that cannot stay whole even at the floor (a word
+      // too long, or a script written without spaces, which may break between any 2 characters) keeps the
+      // column's size and wraps (pazka/hosh-management#112). Tried on a row's name, then put back.
+      const sizes = "[...document.querySelectorAll('.sheet .day-grid tbody th, .sheet .day-grid .moment-name')].filter((x) => x.style.fontSize).map((x) => `${x.textContent} ${x.style.fontSize}`).join(', ')";
+      const small = await p.evaluate(sizes);
+      assert(small.split(', ').filter(Boolean).every((x) => parseFloat(x.split(' ').pop()) >= 10), `a name or moment name is set under 10 px: ${small}`);
+      const tryName = (name) => `(() => { const th = [...document.querySelectorAll('.sheet .day-grid tbody th')].find((x) => x.title === 'Person 11'); th.textContent = ${JSON.stringify(name)}; dispatchEvent(new Event('resize')); const size = th.style.fontSize; th.textContent = 'Person 11'; dispatchEvent(new Event('resize')); return size; })()`;
+      for (const name of ["東京都千代田区丸の内一丁目", "Ægidiusbartholomew"]) {
+        const size = await p.evaluate(tryName(name));
+        assert(size === "", `"${name}" cannot stay whole on one line, yet it was set smaller (${size})`);
+      }
     },
   },
 
