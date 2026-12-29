@@ -2,8 +2,9 @@ name: release
 
 # tag vX.Y.Z → build (unit tests run inside it) → Trivy CRITICAL gate → hardened smoke →
 # push :vX.Y.Z, :X.Y, :latest → GitHub release → deploy to the hosh.it box (hosh-deploy, auto-rollback).
-# Also runnable by hand (Actions → release → Run workflow, e.g. "v1.0.1"): the tag is then created
-# on the dispatched commit together with the GitHub release.
+# Also runnable by hand (Actions → release → Run workflow, e.g. "v1.0.1"), from main only: the tag
+# is then created on the dispatched commit together with the GitHub release. A version whose tag
+# already exists on another commit is refused before anything is pushed.
 on:
   push:
     tags: ["v*"]
@@ -32,15 +33,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
 
+      # Before anything is built or pushed: vX.Y.Z only, a dispatch only from main, and never a
+      # version whose tag is already on another commit (pazka/hosh-management#134). Tests:
+      # test/release-version.test.js.
       - name: Version from tag
         id: v
         env:
           INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          tag="${INPUT_VERSION:-$GITHUB_REF_NAME}"
-          if ! echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then echo "bad version: $tag" >&2; exit 1; fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "minor=$(echo "${tag#v}" | cut -d. -f1,2)" >> "$GITHUB_OUTPUT"
+        run: bash scripts/release-version.sh
 
       - name: Build (local, for scanning)
         uses: docker/build-push-action@v7

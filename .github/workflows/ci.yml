@@ -30,6 +30,8 @@ jobs:
         with:
           node-version: "26"
       - run: node --test "test/*.test.js"
+      - name: Release pipeline tests (need git, so not in the image build)
+        run: node --test "test/pipeline/*.test.js"
       - name: No third-party dependency (BRIEF D2; a new one needs the owner)
         run: |
           node -e 'const p=require("./package.json"); const d={...p.dependencies,...p.devDependencies}; if (Object.keys(d).length) { console.error("::error::dependencies found: "+Object.keys(d)); process.exit(1) }'
