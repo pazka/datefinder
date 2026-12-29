@@ -28,6 +28,17 @@ export const KINDS = ["moment", "day", "weekend", "days"];
 export const PRECISIONS = { day: "", half: "de", quarter: "maen" };
 export const TRAVELS = ["none", "half", "full"];
 
+/** The guide says nothing about the creation quota until this many polls or fewer are left (owner,
+ *  2026-12-29: "no need to mention it to the user until it has 5 left"). */
+export const QUOTA_WARN = 5;
+
+/** What the guide says about the quota: null (nothing), or the text key and its values. */
+export function quotaNotice(q) {
+  if (!q || !Number.isFinite(q.left) || q.left > QUOTA_WARN) return null;
+  if (q.left > 0) return { key: "quotaLeft", vars: { left: q.left, max: q.max } };
+  return { key: "quotaNone", vars: { max: q.max }, nextAt: q.nextAt || null };
+}
+
 export const LIMITS = {
   title: 100,
   description: 2000,

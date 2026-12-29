@@ -351,6 +351,55 @@ export const CASES = [
       await click(p, "#create");
       await must(p, "/A title is needed/.test(document.querySelector('.error')?.textContent || '')", "no error for a missing title");
       await must(p, "location.pathname === '/new'", "the poll was created without a title");
+      // the harness gives this address a huge quota: more than 5 left means the guide says nothing (owner, 2026-12-29)
+      await must(p, "!document.querySelector('.quota') && !/polls? left|admin/i.test(document.querySelector('main').innerText)", "the quota is mentioned while more than 5 polls are left");
+    },
+  },
+  {
+    // the quota is said only from 5 polls left (owner, 2026-12-29); the harness's own quota is huge, so the
+    // page is given the answer of GET /api/quota through the browser (the server's count is tested in test/)
+    id: "N8-guide-quota-left", path: "/",
+    steps: async (p, base) => {
+      let quota = { used: 4, left: 6, max: 10, nextAt: null };
+      const off = p.on("Fetch.requestPaused", (e) => p.send("Fetch.fulfillRequest", {
+        requestId: e.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from(JSON.stringify(quota)).toString("base64"),
+      }).catch(() => {}));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/quota", requestStage: "Request" }] });
+      const toAbout = async () => {
+        await open(p, base, "/new");
+        await click(p, '[data-kind="moment"]');
+        await click(p, "#next");
+        await must(p, "document.querySelector('main').dataset.step === 'about'", "the guide did not reach its last step");
+        await sleep(200);
+      };
+      await toAbout();
+      await must(p, "!document.querySelector('.quota') && !/polls? left|admin/i.test(document.querySelector('main').innerText)", "6 polls left, and the quota is mentioned");
+      quota = { used: 5, left: 5, max: 10, nextAt: null };
+      await toAbout();
+      await must(p, "document.querySelector('.quota:not(.none)')?.textContent === \"Polls left for this address: 5 of 10 every 2 months. Need more? Contact the site's admin.\"", "5 polls left: no line, or not the count, the 10 and the admin");
+      await must(p, "!document.querySelector('#create').disabled", "Create is off with polls left");
+      await p.send("Fetch.disable");
+      off();
+    },
+  },
+  {
+    id: "N9-guide-quota-none", path: "/",
+    steps: async (p, base) => {
+      const quota = { used: 10, left: 0, max: 10, nextAt: Date.UTC(2027, 1, 20, 12) };
+      const off = p.on("Fetch.requestPaused", (e) => p.send("Fetch.fulfillRequest", {
+        requestId: e.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from(JSON.stringify(quota)).toString("base64"),
+      }).catch(() => {}));
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/quota", requestStage: "Request" }] });
+      await open(p, base, "/new", { lang: "fr" });
+      await click(p, '[data-kind="moment"]');
+      await click(p, "#next");
+      await must(p, "document.querySelector('main').dataset.step === 'about'", "the guide did not reach its last step");
+      await must(p, "/^Cette adresse a créé ses 10 sondages des 2 derniers mois\\. Prochain possible le .*20 février 2027.*\\. Besoin de plus \\? Contactez l'administrateur du site\\.$/.test(document.querySelector('.quota.none')?.textContent || '')", "0 left in French: no line, or not the 10, the next date and the admin");
+      await must(p, "document.querySelector('#create').disabled", "Create is on with no poll left");
+      await p.send("Fetch.disable");
+      off();
     },
   },
   {

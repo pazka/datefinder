@@ -37,11 +37,11 @@ test("create, then read back the poll as stored", async () => {
   assert.equal((await s.call("GET", "/api/polls/AAAAAAAAAAAAAAAAAAAAAA")).status, 404);
 });
 
-test("5 polls per address over 2 months, then refused; another address is not affected", async () => {
+test("10 polls per address over 2 months (owner, 2026-12-29), then refused; another address is not affected", async () => {
   const as = ip();
-  for (let i = 0; i < 5; i++) await newPoll({}, as);
+  for (let i = 0; i < 10; i++) await newPoll({}, as);
   const q = await s.call("GET", "/api/quota", undefined, { as });
-  assert.deepEqual([q.json.used, q.json.left, q.json.max], [5, 0, 5]);
+  assert.deepEqual([q.json.used, q.json.left, q.json.max], [10, 0, 10]);
   assert.ok(q.json.nextAt > Date.now());
   const r = await s.call("POST", "/api/polls", poll(), { as });
   assert.equal(r.status, 429);
@@ -850,7 +850,7 @@ test("people: a name that is not text is missing; the travel time is kept in eve
 
 test("quota refusal is logged once as quota_reached (info), with no address", async () => {
   const as = ip();
-  for (let i = 0; i < 5; i++) await newPoll({}, as);
+  for (let i = 0; i < 10; i++) await newPoll({}, as);
   const from = s.lines.length;
   assert.equal((await s.call("POST", "/api/polls", poll(), { as })).status, 429);
   await new Promise((r) => setTimeout(r, 50));

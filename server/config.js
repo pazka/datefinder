@@ -32,7 +32,7 @@ export function loadConfig(env = process.env) {
     version: env.APP_VERSION || "dev",
     trustedProxies: env.APP_TRUSTED_PROXIES ?? "127.0.0.0/8,::1/128,172.16.0.0/12",
     // BRIEF D9 / D10c
-    pollsPerIp: positive(env, "APP_POLLS_PER_IP", 5),
+    pollsPerIp: positive(env, "APP_POLLS_PER_IP", 10),
     livePolls: positive(env, "APP_MAX_LIVE_POLLS", 5000),
     maxBytes: positive(env, "APP_MAX_DB_MB", 200) * 1024 * 1024,
     writesPerMin: positive(env, "APP_WRITES_PER_MIN", 60),

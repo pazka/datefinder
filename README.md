@@ -9,7 +9,7 @@ Live at **https://datefinder.hosh.it**.
 - **Fill fast**: brush a status, tap or drag across days, long-press to fill a whole period. Quick fills cover all weekends or every blank day, and there is undo.
 - **See the group**: a heat calendar, a table of people × days, and the best dates (with how far a trip can stretch).
 - **Live**: open pages update by themselves (Server-Sent Events).
-- **Limits**: 5 polls per address over 2 months. A poll is deleted after 60 days without a change, with a warning 14 days before.
+- **Limits**: 10 polls per address over 2 months. A poll is deleted after 60 days without a change, with a warning 14 days before.
 - English / French, dark mode following the system.
 
 Spec and decisions: `BRIEF.md`. Tests and use cases: `TESTING.md`. Box install and checks: `DEPLOY.md`.

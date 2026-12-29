@@ -9,7 +9,7 @@ import { DICT, detectLang, getLang, longDate, monthTitle, setLang, shortDate, t,
 import {
   BLANK, IFNEEDED, LIMITS, MAYBE, NO, YES, KINDS, PRECISIONS, TRAVELS, WARN_DAYS,
   addDays, dayNumber, daysOf, decodeAnswers, defaultsFor, expandFill, hasAnswered, heat, normalizeSettings, partsOf, rank,
-  slotKey, slotsOf, weekday, FLEX, defaultFlex, suggestRange,
+  slotKey, slotsOf, weekday, FLEX, defaultFlex, suggestRange, quotaNotice,
 } from "./model.js";
 
 const root = document.getElementById("app");
@@ -477,11 +477,13 @@ function newPage() {
       body = [h("h2", { class: "step-title", text: t("stepTravel") }), travelChoice(g.s, set)];
     } else {
       const q = g.quota;
+      const qn = quotaNotice(q);
       body = [
         h("h2", { class: "step-title", text: t("stepAbout") }),
         aboutFields(g.s, set, g.errors),
         g.errors.about ? h("p", { class: "error", text: g.errors.about }) : null,
-        q ? h("p", { class: `quota ${q.left ? "" : "none"}`, text: q.left ? t("quotaLeft", { left: q.left, max: q.max }) : t("quotaNone", { date: longDate(dateFromMs(q.nextAt || Date.now())) }) }) : null,
+        // nothing is said about the quota until QUOTA_WARN polls or fewer are left (owner, 2026-12-29)
+        qn ? h("p", { class: `quota ${q.left ? "" : "none"}`, text: qn.key === "quotaLeft" ? t(qn.key, qn.vars) : t(qn.key, { ...qn.vars, date: longDate(dateFromMs(qn.nextAt || Date.now())) }) }) : null,
         h("p", { class: "warnline", text: t("deleteWarn") }),
       ];
     }
