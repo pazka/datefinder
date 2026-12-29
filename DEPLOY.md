@@ -74,7 +74,7 @@ Every variable has a working default; nobody needs to set any. Owner-tunable lim
 | `APP_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128,172.16.0.0/12` | who may set `X-Forwarded-For` (Traefik on the host network reaches the container through the docker bridge) |
 | `APP_BASE_URL` | `https://datefinder.hosh.it` | informative only in v0.1 (the page shares its own address) |
 | `APP_LOG_LEVEL` | `info` | `debug` adds `/healthz` and event streams |
-| `APP_POLLS_PER_IP` | `5` | owner: polls one address (IPv6: /64) may create over a rolling 2 months |
+| `APP_POLLS_PER_IP` | `10` | owner: polls one address (IPv6: /64) may create over a rolling 2 months (was 5 until 2026-12-29, owner) |
 | `APP_MAX_LIVE_POLLS` | `5000` | owner: no creation past this many polls (503, logged `capacity_reached`) |
 | `APP_MAX_DB_MB` | `200` | owner: no creation once the database file reaches this size |
 | `APP_WRITES_PER_MIN` / `APP_READS_PER_MIN` | `60` / `240` | per address, token bucket (429, logged `rate_limited`) |

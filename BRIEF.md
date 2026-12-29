@@ -22,7 +22,7 @@ are most likely to work. Filling the calendar must be fast on a phone.
 | D7b | History | Last changes per poll with "restore", in a **dedicated view**, kept out of the main screens. |
 | D7c | Live | Updates are pushed by the server (**Server-Sent Events, no WebSocket**). |
 | D8 | Visibility | Poll reachable only by its unguessable link; `noindex`; no directory. Data stored on the server. |
-| D9 | Abuse | At most **5 polls created per IP over a rolling 2 months** (one constant, used everywhere). Strong limits against spam and overload (body size, caps, rate limits): details open. |
+| D9 | Abuse | At most **10 polls created per IP over a rolling 2 months** (one constant, used everywhere; was 5, raised by the owner on 2026-12-29). The guide says nothing about it until 5 or fewer are left; then it says how many are left and to contact the site's admin for more (owner, 2026-12-29). Strong limits against spam and overload (body size, caps, rate limits): details open. |
 | D10 | Cleanup | A poll is deleted after **60 days without a saved change** (answer or edit). A warning shows on the poll **14 days before** deletion. |
 | D10b | Export | Real `.xlsx` (people x days, coloured cells, second sheet with ranked windows) built in the browser with our own code, plus "copy as text" of the top dates. Any user. |
 | D10c | Limits | Body <= 16 KB; title <= 100, description <= 2000, name <= 40 characters; <= 60 people per poll; plain text only, links not clickable (copy button); <= 60 saves/min per IP; global caps 5000 live polls and 200 MB database (creation stops, `/healthz` flag); daily purge; logs hold a salted IP hash only. |

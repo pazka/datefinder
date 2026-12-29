@@ -398,3 +398,31 @@ test("give or take (D26): two weeks for a moment or a day, a month for a weekend
     assert.equal(defaultFlex({ ...defaultsFor("days", today), length }), flex, `${length} days`);
   }
 });
+
+test("quota notice: nothing until 5 or fewer polls are left, then the count, then the next date (owner, 2026-12-29)", async () => {
+  const { quotaNotice, QUOTA_WARN } = await import("../web/js/model.js");
+  assert.equal(QUOTA_WARN, 5);
+  assert.equal(quotaNotice(null), null);
+  assert.equal(quotaNotice({ used: 0, left: 10, max: 10 }), null);
+  assert.equal(quotaNotice({ used: 4, left: 6, max: 10 }), null);
+  assert.deepEqual(quotaNotice({ used: 5, left: 5, max: 10 }), { key: "quotaLeft", vars: { left: 5, max: 10 } });
+  assert.deepEqual(quotaNotice({ used: 9, left: 1, max: 10 }), { key: "quotaLeft", vars: { left: 1, max: 10 } });
+  assert.deepEqual(quotaNotice({ used: 10, left: 0, max: 10, nextAt: 123 }), { key: "quotaNone", vars: { max: 10 }, nextAt: 123 });
+});
+
+test("quota texts: both languages tell how to get more polls and never hard-code the limit", async () => {
+  const { DICT } = await import("../web/js/i18n.js");
+  for (const lang of ["en", "fr"]) {
+    for (const k of ["quotaLeft", "quotaNone", "error_quota_reached"]) {
+      const s = DICT[lang][k];
+      assert.ok(/admin/i.test(s), `${lang}.${k} does not say to contact the admin`);
+      assert.ok(!/\b5\b/.test(s), `${lang}.${k} still says 5`);
+    }
+  }
+});
+
+test("config: 10 polls per address by default (owner, 2026-12-29)", async () => {
+  const { loadConfig } = await import("../server/config.js");
+  assert.equal(loadConfig({}).pollsPerIp, 10);
+  assert.equal(loadConfig({ APP_POLLS_PER_IP: "3" }).pollsPerIp, 3);
+});

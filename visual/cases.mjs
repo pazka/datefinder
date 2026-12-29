@@ -351,6 +351,8 @@ export const CASES = [
       await click(p, "#create");
       await must(p, "/A title is needed/.test(document.querySelector('.error')?.textContent || '')", "no error for a missing title");
       await must(p, "location.pathname === '/new'", "the poll was created without a title");
+      // the harness gives this address a huge quota: more than 5 left means the guide says nothing (owner, 2026-12-29)
+      await must(p, "!document.querySelector('.quota') && !/polls? left|admin/i.test(document.querySelector('main').innerText)", "the quota is mentioned while more than 5 polls are left");
     },
   },
   {
